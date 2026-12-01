@@ -1,0 +1,355 @@
+import { STARTER_DECKS } from '../data/starterPacks';
+import { applySchema } from '../storage/schema';
+import { ClockPort, DatabasePort, systemClock } from './ports';
+import {
+  DeArticle,
+  Deck,
+  DeckSummary,
+  Entry,
+  FsrsState,
+  LanguageTrack,
+  TrackDashboardSummary,
+  TrackSettings,
+} from './types';
+
+interface DeckRow {
+  id: string;
+  language_track: LanguageTrack;
+  name: string;
+  is_starter: number;
+  created_at: string;
+  updated_at: string;
+}
+
+interface EntryRow {
+  id: string;
+  language_track: LanguageTrack;
+  deck_id: string;
+  term: string;
+  meaning: string;
+  example_sentence: string;
+  example_translation: string;
+  notes: string;
+  bridge_term: string;
+  de_article: DeArticle | null;
+  de_plural: string;
+  de_verb_forms: string;
+  en_ipa: string;
+  en_pos: string;
+  fsrs_state: FsrsState;
+  due_at: string;
+  stability: number;
+  difficulty: number;
+  elapsed_days: number;
+  scheduled_days: number;
+  reps: number;
+  lapses: number;
+  last_review_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface SettingsRow {
+  language_track: LanguageTrack;
+  daily_new_limit: number;
+  auto_play_tts: number;
+}
+
+export function toLocalDayKey(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function mapDeckRow(row: DeckRow): Deck {
+  return {
+    id: row.id,
+    languageTrack: row.language_track,
+    name: row.name,
+    isStarter: row.is_starter === 1,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapEntryRow(row: EntryRow, tags: string[]): Entry {
+  return {
+    id: row.id,
+    languageTrack: row.language_track,
+    deckId: row.deck_id,
+    term: row.term,
+    meaning: row.meaning,
+    exampleSentence: row.example_sentence,
+    exampleTranslation: row.example_translation,
+    notes: row.notes,
+    bridgeTerm: row.bridge_term,
+    tags,
+    deArticle: row.de_article,
+    dePlural: row.de_plural,
+    deVerbForms: row.de_verb_forms,
+    enIpa: row.en_ipa,
+    enPos: row.en_pos,
+    reviewState: {
+      state: row.fsrs_state,
+      dueAt: row.due_at,
+      stability: row.stability,
+      difficulty: row.difficulty,
+      elapsedDays: row.elapsed_days,
+      scheduledDays: row.scheduled_days,
+      reps: row.reps,
+      lapses: row.lapses,
+      lastReviewAt: row.last_review_at,
+    },
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export class EnlsService {
+  private initialized = false;
+
+  constructor(
+    private readonly db: DatabasePort,
+    private readonly clock: ClockPort = systemClock
+  ) {}
+
+  async initialize(): Promise<void> {
+    if (this.initialized) {
+      return;
+    }
+
+    await applySchema(this.db);
+
+    await this.db.withTransaction(async () => {
+      for (const track of ['en', 'de'] as const) {
+        await this.db.run(
+          `INSERT OR IGNORE INTO track_settings (language_track, daily_new_limit, auto_play_tts) VALUES (?, 20, 0)`,
+          [track]
+        );
+      }
+
+      const seededRow = await this.db.getFirst<{ value: string }>(
+        `SELECT value FROM meta WHERE key = 'starter_seeded'`
+      );
+
+      if (!seededRow) {
+        const nowIso = this.clock.now().toISOString();
+        for (const deckSeed of STARTER_DECKS) {
+          await this.db.run(
+            `INSERT INTO decks (id, language_track, name, is_starter, created_at, updated_at)
+             VALUES (?, ?, ?, 1, ?, ?)`,
+            [deckSeed.id, deckSeed.languageTrack, deckSeed.name, nowIso, nowIso]
+          );
+
+          for (let index = 0; index < deckSeed.entries.length; index += 1) {
+            const item = deckSeed.entries[index];
+            const entryId = `${deckSeed.id}-${String(index + 1).padStart(3, '0')}`;
+            await this.db.run(
+              `INSERT INTO entries (
+                id, language_track, deck_id, term, meaning, example_sentence, example_translation,
+                notes, bridge_term, de_article, de_plural, de_verb_forms, en_ipa, en_pos,
+                fsrs_state, due_at, stability, difficulty, elapsed_days, scheduled_days, reps, lapses,
+                last_review_at, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'New', ?, 0, 0, 0, 0, 0, 0, NULL, ?, ?)`,
+              [
+                entryId,
+                deckSeed.languageTrack,
+                deckSeed.id,
+                item.term,
+                item.meaning,
+                item.exampleSentence,
+                item.exampleTranslation,
+                item.notes ?? '',
+                item.bridgeTerm ?? '',
+                item.deArticle ?? null,
+                item.dePlural ?? '',
+                item.deVerbForms ?? '',
+                item.enIpa ?? '',
+                item.enPos ?? '',
+                nowIso,
+                nowIso,
+                nowIso,
+              ]
+            );
+
+            for (const tag of item.tags) {
+              const cleanTag = tag.trim();
+              if (cleanTag) {
+                await this.db.run(
+                  `INSERT OR IGNORE INTO entry_tags (entry_id, tag) VALUES (?, ?)`,
+                  [entryId, cleanTag]
+                );
+              }
+            }
+          }
+        }
+
+        await this.db.run(`INSERT INTO meta (key, value) VALUES ('starter_seeded', '1')`);
+      }
+    });
+
+    this.initialized = true;
+  }
+
+  async getSettings(track: LanguageTrack): Promise<TrackSettings> {
+    const row = await this.db.getFirst<SettingsRow>(
+      `SELECT language_track, daily_new_limit, auto_play_tts FROM track_settings WHERE language_track = ?`,
+      [track]
+    );
+    if (!row) {
+      return { languageTrack: track, dailyNewLimit: 20, autoPlayTts: false };
+    }
+    return {
+      languageTrack: row.language_track,
+      dailyNewLimit: row.daily_new_limit,
+      autoPlayTts: row.auto_play_tts === 1,
+    };
+  }
+
+  async listDecks(track: LanguageTrack): Promise<Deck[]> {
+    const rows = await this.db.getAll<DeckRow>(
+      `SELECT id, language_track, name, is_starter, created_at, updated_at
+       FROM decks
+       WHERE language_track = ?
+       ORDER BY is_starter DESC, created_at ASC`,
+      [track]
+    );
+    return rows.map(mapDeckRow);
+  }
+
+  async getDashboardSummary(track: LanguageTrack): Promise<TrackDashboardSummary> {
+    const now = this.clock.now();
+    const nowIso = now.toISOString();
+    const todayKey = toLocalDayKey(now);
+    const settings = await this.getSettings(track);
+
+    const newStudiedRow = await this.db.getFirst<{ count: number }>(
+      `SELECT COUNT(*) AS count
+       FROM review_logs
+       WHERE language_track = ? AND local_day = ? AND was_new = 1`,
+      [track, todayKey]
+    );
+    const newStudiedToday = newStudiedRow?.count ?? 0;
+
+    const deckRows = await this.db.getAll<DeckRow>(
+      `SELECT id, language_track, name, is_starter, created_at, updated_at
+       FROM decks
+       WHERE language_track = ?
+       ORDER BY is_starter DESC, created_at ASC`,
+      [track]
+    );
+
+    const countRows = await this.db.getAll<{
+      deck_id: string;
+      total_count: number;
+      due_count: number;
+      new_count: number;
+    }>(
+      `SELECT
+         deck_id,
+         COUNT(*) AS total_count,
+         SUM(CASE WHEN fsrs_state != 'New' AND due_at <= ? THEN 1 ELSE 0 END) AS due_count,
+         SUM(CASE WHEN fsrs_state = 'New' THEN 1 ELSE 0 END) AS new_count
+       FROM entries
+       WHERE language_track = ?
+       GROUP BY deck_id`,
+      [nowIso, track]
+    );
+
+    const countsByDeck = new Map(countRows.map((row) => [row.deck_id, row]));
+
+    let dueCount = 0;
+    let totalNewEntries = 0;
+    let totalEntries = 0;
+
+    const decks: DeckSummary[] = deckRows.map((deckRow) => {
+      const counts = countsByDeck.get(deckRow.id);
+      const deckTotal = counts?.total_count ?? 0;
+      const deckDue = counts?.due_count ?? 0;
+      const deckNew = counts?.new_count ?? 0;
+      totalEntries += deckTotal;
+      dueCount += deckDue;
+      totalNewEntries += deckNew;
+      return {
+        deck: mapDeckRow(deckRow),
+        totalEntries: deckTotal,
+        dueCount: deckDue,
+        newCount: deckNew,
+      };
+    });
+
+    const newRemainingToday = Math.min(
+      totalNewEntries,
+      Math.max(0, settings.dailyNewLimit - newStudiedToday)
+    );
+
+    return {
+      languageTrack: track,
+      dueCount,
+      newRemainingToday,
+      totalNewEntries,
+      dailyNewLimit: settings.dailyNewLimit,
+      totalEntries,
+      decks,
+    };
+  }
+
+  async listEntries(
+    track: LanguageTrack,
+    filter?: { deckId?: string; tag?: string; search?: string }
+  ): Promise<Entry[]> {
+    const conditions: string[] = ['e.language_track = ?'];
+    const params: (string | number | null)[] = [track];
+
+    if (filter?.deckId) {
+      conditions.push('e.deck_id = ?');
+      params.push(filter.deckId);
+    }
+
+    if (filter?.search?.trim()) {
+      const pattern = `%${filter.search.trim().toLowerCase()}%`;
+      conditions.push('(LOWER(e.term) LIKE ? OR LOWER(e.meaning) LIKE ?)');
+      params.push(pattern, pattern);
+    }
+
+    if (filter?.tag?.trim()) {
+      conditions.push(
+        `EXISTS (SELECT 1 FROM entry_tags et WHERE et.entry_id = e.id AND et.tag = ?)`
+      );
+      params.push(filter.tag.trim());
+    }
+
+    const entryRows = await this.db.getAll<EntryRow>(
+      `SELECT e.*
+       FROM entries e
+       WHERE ${conditions.join(' AND ')}
+       ORDER BY e.created_at ASC, e.id ASC`,
+      params
+    );
+
+    if (entryRows.length === 0) {
+      return [];
+    }
+
+    const tagRows = await this.db.getAll<{ entry_id: string; tag: string }>(
+      `SELECT et.entry_id, et.tag
+       FROM entry_tags et
+       INNER JOIN entries e ON e.id = et.entry_id
+       WHERE e.language_track = ?`,
+      [track]
+    );
+
+    const tagsByEntry = new Map<string, string[]>();
+    for (const row of tagRows) {
+      const list = tagsByEntry.get(row.entry_id);
+      if (list) {
+        list.push(row.tag);
+      } else {
+        tagsByEntry.set(row.entry_id, [row.tag]);
+      }
+    }
+
+    return entryRows.map((row) => mapEntryRow(row, tagsByEntry.get(row.id) ?? []));
+  }
+}

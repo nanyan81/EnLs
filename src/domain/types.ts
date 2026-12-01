@@ -1,0 +1,74 @@
+export type LanguageTrack = 'en' | 'de';
+
+export type DeArticle = 'der' | 'die' | 'das';
+
+export type FsrsState = 'New' | 'Learning' | 'Review' | 'Relearning';
+
+export type ReviewRating = 1 | 2 | 3 | 4;
+
+export type PracticeMode = 'quick-flip' | 'spelling';
+
+export interface ReviewState {
+  state: FsrsState;
+  dueAt: string; // ISO-8601 UTC timestamp
+  stability: number;
+  difficulty: number;
+  elapsedDays: number;
+  scheduledDays: number;
+  reps: number;
+  lapses: number;
+  lastReviewAt: string | null;
+}
+
+export interface Deck {
+  id: string;
+  languageTrack: LanguageTrack;
+  name: string;
+  isStarter: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Entry {
+  id: string;
+  languageTrack: LanguageTrack;
+  deckId: string;
+  term: string;
+  meaning: string;
+  exampleSentence: string;
+  exampleTranslation: string;
+  notes: string;
+  bridgeTerm: string;
+  tags: string[];
+  deArticle: DeArticle | null;
+  dePlural: string;
+  deVerbForms: string;
+  enIpa: string;
+  enPos: string;
+  reviewState: ReviewState;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DeckSummary {
+  deck: Deck;
+  totalEntries: number;
+  dueCount: number;
+  newCount: number;
+}
+
+export interface TrackDashboardSummary {
+  languageTrack: LanguageTrack;
+  dueCount: number;
+  newRemainingToday: number;
+  totalNewEntries: number;
+  dailyNewLimit: number;
+  totalEntries: number;
+  decks: DeckSummary[];
+}
+
+export interface TrackSettings {
+  languageTrack: LanguageTrack;
+  dailyNewLimit: number;
+  autoPlayTts: boolean;
+}
