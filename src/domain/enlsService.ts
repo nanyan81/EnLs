@@ -1,9 +1,29 @@
+import {
+  ByokAiClient,
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_OPENAI_BASE_URL,
+  DEFAULT_OPENAI_MODEL,
+} from '../ai/aiClient';
 import { STARTER_DECKS } from '../data/starterPacks';
 import { applySchema } from '../storage/schema';
 import { applyReviewRating, previewRatings, RatingPreview } from './fsrsScheduler';
 import { parseImportPayload } from './importer';
-import { ClockPort, DatabasePort, noopTts, systemClock, TtsPort, TtsSpeakResult } from './ports';
 import {
+  ClockPort,
+  DatabasePort,
+  HttpFetchPort,
+  InMemorySecretStorage,
+  noopTts,
+  SecretStoragePort,
+  systemClock,
+  systemFetch,
+  TtsPort,
+  TtsSpeakResult,
+} from './ports';
+import {
+  AiAutocompleteResult,
+  AiConfig,
+  AiProviderType,
   DeArticle,
   Deck,
   DeckSummary,
@@ -117,12 +137,17 @@ function mapEntryRow(row: EntryRow, tags: string[]): Entry {
 
 export class EnlsService {
   private initialized = false;
+  private readonly aiClient: ByokAiClient;
 
   constructor(
     private readonly db: DatabasePort,
     private readonly clock: ClockPort = systemClock,
-    private readonly tts: TtsPort = noopTts
-  ) {}
+    private readonly tts: TtsPort = noopTts,
+    private readonly secrets: SecretStoragePort = new InMemorySecretStorage(),
+    httpFetch: HttpFetchPort = systemFetch
+  ) {
+    this.aiClient = new ByokAiClient(httpFetch);
+  }
 
   async initialize(): Promise<void> {
     if (this.initialized) {
@@ -257,6 +282,76 @@ export class EnlsService {
 
   async speakText(text: string, track: LanguageTrack): Promise<TtsSpeakResult> {
     return this.tts.speak(text, track);
+  }
+
+  async getAiConfig(): Promise<AiConfig> {
+    const [providerRow, baseUrlRow, modelRow, apiKey] = await Promise.all([
+      this.db.getFirst<{ value: string }>(`SELECT value FROM meta WHERE key = 'ai_provider'`),
+      this.db.getFirst<{ value: string }>(`SELECT value FROM meta WHERE key = 'ai_base_url'`),
+      this.db.getFirst<{ value: string }>(`SELECT value FROM meta WHERE key = 'ai_model'`),
+      this.secrets.getSecret('enls_ai_api_key'),
+    ]);
+
+    const provider: AiProviderType =
+      providerRow?.value === 'openai-compatible' ? 'openai-compatible' : 'gemini';
+    const defaultModel =
+      provider === 'gemini' ? DEFAULT_GEMINI_MODEL : DEFAULT_OPENAI_MODEL;
+
+    return {
+      provider,
+      baseUrl: baseUrlRow?.value ?? DEFAULT_OPENAI_BASE_URL,
+      model: modelRow?.value ?? defaultModel,
+      apiKey: apiKey ?? '',
+    };
+  }
+
+  async updateAiConfig(config: AiConfig): Promise<AiConfig> {
+    const provider: AiProviderType =
+      config.provider === 'openai-compatible' ? 'openai-compatible' : 'gemini';
+    const baseUrl = config.baseUrl.trim() || DEFAULT_OPENAI_BASE_URL;
+    const model =
+      config.model.trim() ||
+      (provider === 'gemini' ? DEFAULT_GEMINI_MODEL : DEFAULT_OPENAI_MODEL);
+    const apiKey = config.apiKey.trim();
+
+    await this.db.withTransaction(async () => {
+      await this.db.run(
+        `INSERT INTO meta (key, value) VALUES ('ai_provider', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        [provider]
+      );
+      await this.db.run(
+        `INSERT INTO meta (key, value) VALUES ('ai_base_url', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        [baseUrl]
+      );
+      await this.db.run(
+        `INSERT INTO meta (key, value) VALUES ('ai_model', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+        [model]
+      );
+    });
+
+    if (apiKey) {
+      await this.secrets.setSecret('enls_ai_api_key', apiKey);
+    } else {
+      await this.secrets.deleteSecret('enls_ai_api_key');
+    }
+
+    return { provider, baseUrl, model, apiKey };
+  }
+
+  async aiAutocompleteEntry(
+    track: LanguageTrack,
+    term: string
+  ): Promise<AiAutocompleteResult> {
+    const config = await this.getAiConfig();
+    return this.aiClient.autocompleteEntry(config, track, term);
+  }
+
+  async aiExplainEntry(entry: Entry): Promise<string> {
+    const config = await this.getAiConfig();
+    return this.aiClient.explainEntry(config, entry);
   }
 
   async listDecks(track: LanguageTrack): Promise<Deck[]> {

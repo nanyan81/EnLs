@@ -10,6 +10,7 @@ import { HomeScreen } from './src/screens/HomeScreen';
 import { LibraryScreen } from './src/screens/LibraryScreen';
 import { ReviewScreen } from './src/screens/ReviewScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
+import { ExpoSecureStoreAdapter } from './src/storage/expoSecureStoreAdapter';
 import { ExpoSqliteAdapter } from './src/storage/expoSqliteAdapter';
 import { COLORS } from './src/theme/colors';
 
@@ -27,7 +28,13 @@ type ActiveRoute =
 
 export default function App() {
   const service = useMemo(
-    () => new EnlsService(new ExpoSqliteAdapter('enls.db'), systemClock, new ExpoTtsAdapter()),
+    () =>
+      new EnlsService(
+        new ExpoSqliteAdapter('enls.db'),
+        systemClock,
+        new ExpoTtsAdapter(),
+        new ExpoSecureStoreAdapter()
+      ),
     []
   );
   const [route, setRoute] = useState<ActiveRoute>({

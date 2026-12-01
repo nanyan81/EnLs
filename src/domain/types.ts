@@ -112,3 +112,26 @@ export interface ImportReport {
   skippedCount: number;
   errors: string[];
 }
+
+export type AiProviderType = 'gemini' | 'openai-compatible';
+
+export interface AiConfig {
+  provider: AiProviderType;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+}
+
+export interface AiAutocompleteResult {
+  meaning: string;
+  exampleSentence: string;
+  exampleTranslation: string;
+  notes: string;
+  bridgeTerm: string;
+  tags: string[];
+  deArticle: DeArticle | null;
+  dePlural: string;
+  deVerbForms: string;
+  enIpa: string;
+  enPos: string;
+}

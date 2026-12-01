@@ -9,8 +9,9 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { DEFAULT_GEMINI_MODEL, DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENAI_MODEL } from '../ai/aiClient';
 import { EnlsService } from '../domain/enlsService';
-import { LanguageTrack, TrackSettings } from '../domain/types';
+import { AiProviderType, LanguageTrack, TrackSettings } from '../domain/types';
 import { COLORS } from '../theme/colors';
 
 export interface SettingsScreenProps {
@@ -24,20 +25,29 @@ export function SettingsScreen({ service, onBack }: SettingsScreenProps) {
   const [enLimitInput, setEnLimitInput] = useState('20');
   const [deAutoTts, setDeAutoTts] = useState(false);
   const [enAutoTts, setEnAutoTts] = useState(false);
+  const [aiProvider, setAiProvider] = useState<AiProviderType>('gemini');
+  const [aiBaseUrl, setAiBaseUrl] = useState(DEFAULT_OPENAI_BASE_URL);
+  const [aiModel, setAiModel] = useState(DEFAULT_GEMINI_MODEL);
+  const [aiApiKey, setAiApiKey] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const loadSettings = useCallback(async () => {
     setLoading(true);
     try {
       await service.initialize();
-      const [de, en] = await Promise.all([
+      const [de, en, ai] = await Promise.all([
         service.getSettings('de'),
         service.getSettings('en'),
+        service.getAiConfig(),
       ]);
       setDeLimitInput(String(de.dailyNewLimit));
       setEnLimitInput(String(en.dailyNewLimit));
       setDeAutoTts(de.autoPlayTts);
       setEnAutoTts(en.autoPlayTts);
+      setAiProvider(ai.provider);
+      setAiBaseUrl(ai.baseUrl);
+      setAiModel(ai.model);
+      setAiApiKey(ai.apiKey);
     } finally {
       setLoading(false);
     }
@@ -57,14 +67,29 @@ export function SettingsScreen({ service, onBack }: SettingsScreenProps) {
     return service.updateSettings(track, { dailyNewLimit, autoPlayTts });
   };
 
+  const handleProviderChange = (provider: AiProviderType) => {
+    setAiProvider(provider);
+    if (provider === 'gemini' && aiModel === DEFAULT_OPENAI_MODEL) {
+      setAiModel(DEFAULT_GEMINI_MODEL);
+    } else if (provider === 'openai-compatible' && aiModel === DEFAULT_GEMINI_MODEL) {
+      setAiModel(DEFAULT_OPENAI_MODEL);
+    }
+  };
+
   const handleSave = async () => {
     const [deSaved, enSaved] = await Promise.all([
       saveTrack('de', deLimitInput, deAutoTts),
       saveTrack('en', enLimitInput, enAutoTts),
+      service.updateAiConfig({
+        provider: aiProvider,
+        baseUrl: aiBaseUrl,
+        model: aiModel,
+        apiKey: aiApiKey,
+      }),
     ]);
     setDeLimitInput(String(deSaved.dailyNewLimit));
     setEnLimitInput(String(enSaved.dailyNewLimit));
-    setStatusMessage('设置已保存，每日新词上限与朗读偏好已立即生效。');
+    setStatusMessage('设置已保存，每日新词上限、朗读偏好与 AI 配置已立即生效。');
   };
 
   return (
@@ -125,6 +150,74 @@ export function SettingsScreen({ service, onBack }: SettingsScreenProps) {
                 onValueChange={setEnAutoTts}
               />
             </View>
+          </View>
+
+          <View style={styles.card}>
+            <Text style={styles.sectionTitle}>可选 AI 辅助（BYOK）</Text>
+            <Text style={styles.aiHint}>
+              不填写 Key 也可完全离线使用；填写后可启用录入一键补全与复习讲解。
+            </Text>
+            <View style={styles.providerRow}>
+              {(
+                [
+                  { label: 'Gemini', value: 'gemini' },
+                  { label: 'OpenAI 兼容', value: 'openai-compatible' },
+                ] as const
+              ).map((opt) => {
+                const selected = aiProvider === opt.value;
+                return (
+                  <Pressable
+                    key={opt.value}
+                    testID={`settings-ai-provider-${opt.value}`}
+                    style={[styles.providerChip, selected && styles.providerChipActive]}
+                    onPress={() => handleProviderChange(opt.value)}
+                  >
+                    <Text
+                      style={[
+                        styles.providerChipText,
+                        selected && styles.providerChipTextActive,
+                      ]}
+                    >
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            {aiProvider === 'openai-compatible' ? (
+              <>
+                <Text style={styles.fieldLabel}>Base URL</Text>
+                <TextInput
+                  testID="settings-ai-baseurl-input"
+                  style={styles.textInput}
+                  value={aiBaseUrl}
+                  onChangeText={setAiBaseUrl}
+                  autoCapitalize="none"
+                  placeholder="https://api.openai.com/v1"
+                />
+              </>
+            ) : null}
+
+            <Text style={styles.fieldLabel}>Model</Text>
+            <TextInput
+              testID="settings-ai-model-input"
+              style={styles.textInput}
+              value={aiModel}
+              onChangeText={setAiModel}
+              autoCapitalize="none"
+            />
+
+            <Text style={styles.fieldLabel}>API Key（仅存于本机安全存储）</Text>
+            <TextInput
+              testID="settings-ai-key-input"
+              style={styles.textInput}
+              value={aiApiKey}
+              onChangeText={setAiApiKey}
+              secureTextEntry
+              autoCapitalize="none"
+              placeholder="留空表示不启用 AI"
+            />
           </View>
 
           {statusMessage ? (
@@ -212,6 +305,54 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     fontSize: 15,
     textAlign: 'center',
+    color: COLORS.textPrimary,
+    backgroundColor: COLORS.background,
+  },
+  aiHint: {
+    fontSize: 12,
+    color: COLORS.textSecondary,
+    marginBottom: 10,
+  },
+  providerRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 10,
+  },
+  providerChip: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    alignItems: 'center',
+    backgroundColor: COLORS.background,
+  },
+  providerChipActive: {
+    backgroundColor: COLORS.primary,
+    borderColor: COLORS.primary,
+  },
+  providerChipText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: COLORS.textPrimary,
+  },
+  providerChipTextActive: {
+    color: COLORS.primaryText,
+  },
+  fieldLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: COLORS.textSecondary,
+    marginTop: 8,
+    marginBottom: 4,
+  },
+  textInput: {
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    fontSize: 14,
     color: COLORS.textPrimary,
     backgroundColor: COLORS.background,
   },

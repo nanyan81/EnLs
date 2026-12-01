@@ -45,6 +45,9 @@ export function ReviewScreen({
   const [spellingResult, setSpellingResult] = useState<SpellingEvaluation | null>(null);
   const [autoPlayTts, setAutoPlayTts] = useState(false);
   const [ttsWarning, setTtsWarning] = useState<string | null>(null);
+  const [aiExplanation, setAiExplanation] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiLoading, setAiLoading] = useState(false);
   const [completedCount, setCompletedCount] = useState(0);
   const [submitting, setSubmitting] = useState(false);
 
@@ -94,6 +97,20 @@ export function ReviewScreen({
     const res = await service.speakText(currentEntry.exampleSentence, currentEntry.languageTrack);
     setTtsWarning(res.ok ? null : (res.message ?? '语音朗读不可用'));
   }, [currentEntry, service]);
+
+  const handleAiExplain = useCallback(async () => {
+    if (!currentEntry || aiLoading) return;
+    setAiLoading(true);
+    setAiError(null);
+    try {
+      const text = await service.aiExplainEntry(currentEntry);
+      setAiExplanation(text);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'AI 讲解失败');
+    } finally {
+      setAiLoading(false);
+    }
+  }, [currentEntry, aiLoading, service]);
 
   useEffect(() => {
     if (revealed && autoPlayTts && currentEntry) {
@@ -163,6 +180,8 @@ export function ReviewScreen({
       setSpellingInput('');
       setSpellingResult(null);
       setTtsWarning(null);
+      setAiExplanation(null);
+      setAiError(null);
     } finally {
       setSubmitting(false);
     }
@@ -400,6 +419,29 @@ export function ReviewScreen({
               {currentEntry.notes ? (
                 <Text style={styles.notesText}>笔记：{currentEntry.notes}</Text>
               ) : null}
+
+              <View style={styles.aiSection}>
+                <Pressable
+                  testID="review-ai-explain-button"
+                  disabled={aiLoading}
+                  style={({ pressed }) => [styles.aiExplainBtn, pressed && styles.pressed]}
+                  onPress={() => void handleAiExplain()}
+                >
+                  <Text style={styles.aiExplainBtnText}>
+                    {aiLoading ? 'AI 思考中...' : '✨ AI 讲一下'}
+                  </Text>
+                </Pressable>
+                {aiExplanation ? (
+                  <Text testID="review-ai-explanation" style={styles.aiExplanationText}>
+                    {aiExplanation}
+                  </Text>
+                ) : null}
+                {aiError ? (
+                  <Text testID="review-ai-error" style={styles.aiErrorText}>
+                    {aiError}
+                  </Text>
+                ) : null}
+              </View>
             </View>
           )}
         </Pressable>
@@ -653,6 +695,40 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: COLORS.textSecondary,
     marginTop: 6,
+  },
+  aiSection: {
+    marginTop: 14,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
+  },
+  aiExplainBtn: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 14,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+  },
+  aiExplainBtnText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: COLORS.primary,
+  },
+  aiExplanationText: {
+    marginTop: 10,
+    fontSize: 14,
+    lineHeight: 20,
+    color: COLORS.textPrimary,
+    backgroundColor: COLORS.background,
+    padding: 10,
+    borderRadius: 8,
+  },
+  aiErrorText: {
+    marginTop: 8,
+    fontSize: 12,
+    color: COLORS.warning,
   },
   bottomDock: {
     padding: 16,

@@ -56,6 +56,8 @@ export function EntryEditorScreen({
   const [notes, setNotes] = useState(initialEntry?.notes ?? '');
   const [tagsText, setTagsText] = useState(initialEntry?.tags.join(', ') ?? '');
   const [error, setError] = useState<string | null>(null);
+  const [aiStatus, setAiStatus] = useState<string | null>(null);
+  const [aiLoading, setAiLoading] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -143,6 +145,35 @@ export function EntryEditorScreen({
     }
   };
 
+  const handleAiAutocomplete = async () => {
+    if (aiLoading) return;
+    setAiLoading(true);
+    setError(null);
+    setAiStatus(null);
+    try {
+      const res = await service.aiAutocompleteEntry(languageTrack, term);
+      if (res.meaning) setMeaning(res.meaning);
+      if (res.exampleSentence) setExampleSentence(res.exampleSentence);
+      if (res.exampleTranslation) setExampleTranslation(res.exampleTranslation);
+      if (res.notes) setNotes(res.notes);
+      if (res.bridgeTerm) setBridgeTerm(res.bridgeTerm);
+      if (res.tags.length > 0) setTagsText(res.tags.join(', '));
+      if (languageTrack === 'de') {
+        if (res.deArticle) setDeArticle(res.deArticle);
+        if (res.dePlural) setDePlural(res.dePlural);
+        if (res.deVerbForms) setDeVerbForms(res.deVerbForms);
+      } else {
+        if (res.enIpa) setEnIpa(res.enIpa);
+        if (res.enPos) setEnPos(res.enPos);
+      }
+      setAiStatus('AI 已回填词条字段，请核对后点击右上角保存。');
+    } catch (err) {
+      setAiStatus(err instanceof Error ? err.message : 'AI 一键补全失败');
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
   return (
     <View style={styles.container}>
       <View style={styles.topBar}>
@@ -183,7 +214,24 @@ export function EntryEditorScreen({
           })}
         </View>
 
-        <Text style={styles.label}>词头 / 短语 *</Text>
+        <View style={styles.termHeaderRow}>
+          <Text style={styles.label}>词头 / 短语 *</Text>
+          <Pressable
+            testID="editor-ai-autocomplete-button"
+            disabled={aiLoading}
+            style={styles.aiButton}
+            onPress={() => void handleAiAutocomplete()}
+          >
+            <Text style={styles.aiButtonText}>
+              {aiLoading ? 'AI 补全中...' : '✨ AI 一键补全'}
+            </Text>
+          </Pressable>
+        </View>
+        {aiStatus ? (
+          <Text testID="editor-ai-status-text" style={styles.aiStatusText}>
+            {aiStatus}
+          </Text>
+        ) : null}
         <TextInput
           testID="editor-term-input"
           style={styles.input}
@@ -428,5 +476,30 @@ const styles = StyleSheet.create({
     color: COLORS.danger,
     fontSize: 15,
     fontWeight: '700',
+  },
+  termHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 14,
+    marginBottom: 6,
+  },
+  aiButton: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 12,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+  },
+  aiButtonText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: COLORS.primary,
+  },
+  aiStatusText: {
+    fontSize: 12,
+    color: COLORS.primary,
+    marginBottom: 8,
   },
 });
