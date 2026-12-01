@@ -215,4 +215,34 @@ describe('EnlsService (Tickets 1 & 2: initialization, queue, FSRS scheduling)', 
     const queue = await service.buildReviewQueue('de', deck.id);
     expect(queue.entries).toHaveLength(3);
   });
+
+  it('exports a complete JSON backup across both tracks while excluding API keys', async () => {
+    await service.initialize();
+    await service.updateAiConfig({
+      provider: 'gemini',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gemini-2.5-flash',
+      apiKey: 'super-secret-api-key-12345',
+    });
+
+    const entries = await service.listEntries('de');
+    await service.submitReview(entries[0].id, 3);
+
+    const json = await service.exportBackupJson();
+    expect(json).not.toContain('super-secret-api-key-12345');
+
+    const snapshot = JSON.parse(json) as {
+      schemaVersion: number;
+      decks: Array<{ languageTrack: string }>;
+      entries: Array<{ id: string; reviewState: { reps: number } }>;
+      settings: { ai: Record<string, unknown> };
+    };
+    expect(snapshot.schemaVersion).toBe(1);
+    expect(snapshot.decks).toHaveLength(2);
+    expect(snapshot.entries).toHaveLength(80);
+    expect(snapshot.settings.ai.apiKey).toBeUndefined();
+
+    const reviewed = snapshot.entries.find((e) => e.id === entries[0].id);
+    expect(reviewed?.reviewState.reps).toBe(1);
+  });
 });

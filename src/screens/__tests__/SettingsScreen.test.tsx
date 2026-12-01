@@ -41,4 +41,22 @@ describe('SettingsScreen', () => {
     expect(enSettings.dailyNewLimit).toBe(20);
     expect(enSettings.autoPlayTts).toBe(false);
   });
+
+  it('exports JSON backup via one-tap button', async () => {
+    const exportMock = jest.fn(async () => {});
+    const { getByTestId } = await render(
+      <SettingsScreen service={service} onBack={jest.fn()} onExportFile={exportMock} />
+    );
+
+    await waitFor(() => {
+      expect(getByTestId('settings-export-backup-button')).toBeTruthy();
+    });
+
+    await fireEvent.press(getByTestId('settings-export-backup-button'));
+
+    await waitFor(() => {
+      expect(exportMock).toHaveBeenCalledTimes(1);
+    });
+    expect(getByTestId('settings-status-message').props.children).toContain('备份已导出');
+  });
 });

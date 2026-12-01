@@ -135,3 +135,18 @@ export interface AiAutocompleteResult {
   enIpa: string;
   enPos: string;
 }
+
+export interface BackupSnapshot {
+  schemaVersion: number;
+  exportedAt: string;
+  settings: {
+    tracks: TrackSettings[];
+    ai: {
+      provider: AiProviderType;
+      baseUrl: string;
+      model: string;
+    };
+  };
+  decks: Deck[];
+  entries: Entry[];
+}

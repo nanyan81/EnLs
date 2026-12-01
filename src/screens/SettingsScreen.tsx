@@ -10,16 +10,22 @@ import {
   View,
 } from 'react-native';
 import { DEFAULT_GEMINI_MODEL, DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENAI_MODEL } from '../ai/aiClient';
-import { EnlsService } from '../domain/enlsService';
+import { EnlsService, toLocalDayKey } from '../domain/enlsService';
 import { AiProviderType, LanguageTrack, TrackSettings } from '../domain/types';
+import { shareBackupJsonFile } from '../storage/documentExport';
 import { COLORS } from '../theme/colors';
 
 export interface SettingsScreenProps {
   service: EnlsService;
   onBack: () => void;
+  onExportFile?: (jsonContent: string, fileName: string) => Promise<void>;
 }
 
-export function SettingsScreen({ service, onBack }: SettingsScreenProps) {
+export function SettingsScreen({
+  service,
+  onBack,
+  onExportFile = shareBackupJsonFile,
+}: SettingsScreenProps) {
   const [loading, setLoading] = useState(true);
   const [deLimitInput, setDeLimitInput] = useState('20');
   const [enLimitInput, setEnLimitInput] = useState('20');
@@ -90,6 +96,17 @@ export function SettingsScreen({ service, onBack }: SettingsScreenProps) {
     setDeLimitInput(String(deSaved.dailyNewLimit));
     setEnLimitInput(String(enSaved.dailyNewLimit));
     setStatusMessage('设置已保存，每日新词上限、朗读偏好与 AI 配置已立即生效。');
+  };
+
+  const handleExportBackup = async () => {
+    try {
+      const json = await service.exportBackupJson();
+      const fileName = `enls-backup-${toLocalDayKey(new Date())}.json`;
+      await onExportFile(json, fileName);
+      setStatusMessage(`备份已导出（${fileName}），不包含任何 API Key。`);
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : '导出备份失败');
+    }
   };
 
   return (
@@ -233,6 +250,14 @@ export function SettingsScreen({ service, onBack }: SettingsScreenProps) {
           >
             <Text style={styles.saveButtonText}>保存设置</Text>
           </Pressable>
+
+          <Pressable
+            testID="settings-export-backup-button"
+            style={({ pressed }) => [styles.exportButton, pressed && styles.pressed]}
+            onPress={() => void handleExportBackup()}
+          >
+            <Text style={styles.exportButtonText}>一键导出 JSON 备份</Text>
+          </Pressable>
         </ScrollView>
       )}
     </View>
@@ -373,6 +398,20 @@ const styles = StyleSheet.create({
     color: COLORS.primaryText,
     fontSize: 16,
     fontWeight: '700',
+  },
+  exportButton: {
+    marginTop: 12,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 12,
+    paddingVertical: 14,
+    alignItems: 'center',
+  },
+  exportButtonText: {
+    color: COLORS.textPrimary,
+    fontSize: 15,
+    fontWeight: '600',
   },
   pressed: {
     opacity: 0.8,

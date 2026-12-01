@@ -24,6 +24,7 @@ import {
   AiAutocompleteResult,
   AiConfig,
   AiProviderType,
+  BackupSnapshot,
   DeArticle,
   Deck,
   DeckSummary,
@@ -916,6 +917,36 @@ export class EnlsService {
       skippedCount: parsed.skippedCount,
       errors: parsed.errors,
     };
+  }
+
+  async exportBackupJson(): Promise<string> {
+    const [deSettings, enSettings, aiConfig, deDecks, enDecks, deEntries, enEntries] =
+      await Promise.all([
+        this.getSettings('de'),
+        this.getSettings('en'),
+        this.getAiConfig(),
+        this.listDecks('de'),
+        this.listDecks('en'),
+        this.listEntries('de'),
+        this.listEntries('en'),
+      ]);
+
+    const snapshot: BackupSnapshot = {
+      schemaVersion: 1,
+      exportedAt: this.clock.now().toISOString(),
+      settings: {
+        tracks: [deSettings, enSettings],
+        ai: {
+          provider: aiConfig.provider,
+          baseUrl: aiConfig.baseUrl,
+          model: aiConfig.model,
+        },
+      },
+      decks: [...deDecks, ...enDecks],
+      entries: [...deEntries, ...enEntries],
+    };
+
+    return JSON.stringify(snapshot, null, 2);
   }
 
   private async hydrateEntries(track: LanguageTrack, entryRows: EntryRow[]): Promise<Entry[]> {
