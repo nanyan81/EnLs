@@ -15,6 +15,7 @@ import { COLORS } from '../theme/colors';
 export interface HomeScreenProps {
   service: EnlsService;
   initialTrack?: LanguageTrack;
+  onTrackChange?: (track: LanguageTrack) => void;
   onStartReview?: (track: LanguageTrack, deckId?: string) => void;
   onQuickAdd?: (track: LanguageTrack) => void;
   onOpenLibrary?: (track: LanguageTrack) => void;
@@ -29,6 +30,7 @@ const TRACK_LABELS: Record<LanguageTrack, string> = {
 export function HomeScreen({
   service,
   initialTrack = 'de',
+  onTrackChange,
   onStartReview,
   onQuickAdd,
   onOpenLibrary,
@@ -63,6 +65,7 @@ export function HomeScreen({
   const handleTrackSwitch = (track: LanguageTrack) => {
     if (track !== activeTrack) {
       setActiveTrack(track);
+      onTrackChange?.(track);
     }
   };
 
