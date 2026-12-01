@@ -1,5 +1,6 @@
 import { STARTER_DECKS } from '../data/starterPacks';
 import { applySchema } from '../storage/schema';
+import { applyReviewRating, previewRatings, RatingPreview } from './fsrsScheduler';
 import { ClockPort, DatabasePort, systemClock } from './ports';
 import {
   DeArticle,
@@ -8,6 +9,9 @@ import {
   Entry,
   FsrsState,
   LanguageTrack,
+  ReviewQueue,
+  ReviewRating,
+  SubmitReviewResult,
   TrackDashboardSummary,
   TrackSettings,
 } from './types';
@@ -328,6 +332,139 @@ export class EnlsService {
       params
     );
 
+    return this.hydrateEntries(track, entryRows);
+  }
+
+  async buildReviewQueue(track: LanguageTrack, deckId?: string): Promise<ReviewQueue> {
+    const now = this.clock.now();
+    const nowIso = now.toISOString();
+    const todayKey = toLocalDayKey(now);
+    const settings = await this.getSettings(track);
+
+    const newStudiedRow = await this.db.getFirst<{ count: number }>(
+      `SELECT COUNT(*) AS count
+       FROM review_logs
+       WHERE language_track = ? AND local_day = ? AND was_new = 1`,
+      [track, todayKey]
+    );
+    const newStudiedToday = newStudiedRow?.count ?? 0;
+    const remainingNewQuota = Math.max(0, settings.dailyNewLimit - newStudiedToday);
+
+    const dueParams: (string | number | null)[] = [track, nowIso];
+    const deckClause = deckId ? ' AND deck_id = ?' : '';
+    if (deckId) {
+      dueParams.push(deckId);
+    }
+
+    const dueRows = await this.db.getAll<EntryRow>(
+      `SELECT *
+       FROM entries
+       WHERE language_track = ? AND fsrs_state != 'New' AND due_at <= ?${deckClause}
+       ORDER BY due_at ASC, created_at ASC`,
+      dueParams
+    );
+
+    let newRows: EntryRow[] = [];
+    if (remainingNewQuota > 0) {
+      const newParams: (string | number | null)[] = [track];
+      if (deckId) {
+        newParams.push(deckId);
+      }
+      newParams.push(remainingNewQuota);
+
+      newRows = await this.db.getAll<EntryRow>(
+        `SELECT *
+         FROM entries
+         WHERE language_track = ? AND fsrs_state = 'New'${deckClause}
+         ORDER BY created_at ASC, id ASC
+         LIMIT ?`,
+        newParams
+      );
+    }
+
+    const combined = await this.hydrateEntries(track, [...dueRows, ...newRows]);
+    return {
+      languageTrack: track,
+      deckId: deckId ?? null,
+      dueCount: dueRows.length,
+      newCount: newRows.length,
+      entries: combined,
+    };
+  }
+
+  getRatingPreviews(entry: Entry): RatingPreview[] {
+    return previewRatings(entry.reviewState, this.clock.now());
+  }
+
+  async submitReview(entryId: string, rating: ReviewRating): Promise<SubmitReviewResult> {
+    const row = await this.db.getFirst<EntryRow>(`SELECT * FROM entries WHERE id = ?`, [entryId]);
+    if (!row) {
+      throw new Error(`Entry not found: ${entryId}`);
+    }
+
+    const tagRows = await this.db.getAll<{ tag: string }>(
+      `SELECT tag FROM entry_tags WHERE entry_id = ?`,
+      [entryId]
+    );
+    const currentEntry = mapEntryRow(
+      row,
+      tagRows.map((t) => t.tag)
+    );
+
+    const now = this.clock.now();
+    const nowIso = now.toISOString();
+    const todayKey = toLocalDayKey(now);
+    const wasNew = currentEntry.reviewState.state === 'New' ? 1 : 0;
+    const nextState = applyReviewRating(currentEntry.reviewState, rating, now);
+
+    await this.db.withTransaction(async () => {
+      await this.db.run(
+        `UPDATE entries
+         SET fsrs_state = ?,
+             due_at = ?,
+             stability = ?,
+             difficulty = ?,
+             elapsed_days = ?,
+             scheduled_days = ?,
+             reps = ?,
+             lapses = ?,
+             last_review_at = ?,
+             updated_at = ?
+         WHERE id = ?`,
+        [
+          nextState.state,
+          nextState.dueAt,
+          nextState.stability,
+          nextState.difficulty,
+          nextState.elapsedDays,
+          nextState.scheduledDays,
+          nextState.reps,
+          nextState.lapses,
+          nextState.lastReviewAt,
+          nowIso,
+          entryId,
+        ]
+      );
+
+      const logId = `rev-${entryId}-${now.getTime()}-${Math.random().toString(36).slice(2, 8)}`;
+      await this.db.run(
+        `INSERT INTO review_logs (id, entry_id, language_track, rating, was_new, reviewed_at, local_day)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [logId, entryId, currentEntry.languageTrack, rating, wasNew, nowIso, todayKey]
+      );
+    });
+
+    return {
+      updatedEntry: {
+        ...currentEntry,
+        reviewState: nextState,
+        updatedAt: nowIso,
+      },
+      shouldRequeueInSession: rating === 1,
+    };
+  }
+
+  private async hydrateEntries(track: LanguageTrack, entryRows: EntryRow[]): Promise<Entry[]> {
     if (entryRows.length === 0) {
       return [];
     }

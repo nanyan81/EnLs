@@ -1,0 +1,525 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { EnlsService } from '../domain/enlsService';
+import { DeArticle, Entry, LanguageTrack, ReviewRating } from '../domain/types';
+import { COLORS, getArticleColor } from '../theme/colors';
+
+export interface ReviewScreenProps {
+  service: EnlsService;
+  languageTrack: LanguageTrack;
+  deckId?: string;
+  onFinish: () => void;
+}
+
+const ARTICLES: DeArticle[] = ['der', 'die', 'das'];
+
+const RATING_COLORS: Record<ReviewRating, string> = {
+  1: COLORS.danger,
+  2: COLORS.warning,
+  3: COLORS.primary,
+  4: COLORS.success,
+};
+
+export function ReviewScreen({
+  service,
+  languageTrack,
+  deckId,
+  onFinish,
+}: ReviewScreenProps) {
+  const [queue, setQueue] = useState<Entry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [revealed, setRevealed] = useState(false);
+  const [selectedArticle, setSelectedArticle] = useState<DeArticle | null>(null);
+  const [completedCount, setCompletedCount] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
+
+  const loadQueue = useCallback(async () => {
+    setLoading(true);
+    try {
+      await service.initialize();
+      const result = await service.buildReviewQueue(languageTrack, deckId);
+      setQueue(result.entries);
+      setRevealed(false);
+      setSelectedArticle(null);
+      setCompletedCount(0);
+    } finally {
+      setLoading(false);
+    }
+  }, [service, languageTrack, deckId]);
+
+  useEffect(() => {
+    void loadQueue();
+  }, [loadQueue]);
+
+  const currentEntry = queue[0] ?? null;
+  const isGermanNoun = Boolean(
+    currentEntry && currentEntry.languageTrack === 'de' && currentEntry.deArticle !== null
+  );
+
+  const previews = useMemo(() => {
+    if (!currentEntry || !revealed) {
+      return [];
+    }
+    return service.getRatingPreviews(currentEntry);
+  }, [currentEntry, revealed, service]);
+
+  const handleSelectArticle = (article: DeArticle) => {
+    if (revealed || !currentEntry) {
+      return;
+    }
+    setSelectedArticle(article);
+    setRevealed(true);
+  };
+
+  const handleFlip = () => {
+    if (!revealed && !isGermanNoun) {
+      setRevealed(true);
+    }
+  };
+
+  const handleRate = async (rating: ReviewRating) => {
+    if (!currentEntry || submitting) {
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const { updatedEntry, shouldRequeueInSession } = await service.submitReview(
+        currentEntry.id,
+        rating
+      );
+      setQueue((prev) => {
+        const rest = prev.slice(1);
+        if (!shouldRequeueInSession) {
+          return rest;
+        }
+        const insertIndex = Math.min(3, rest.length);
+        return [...rest.slice(0, insertIndex), updatedEntry, ...rest.slice(insertIndex)];
+      });
+      if (!shouldRequeueInSession) {
+        setCompletedCount((c) => c + 1);
+      }
+      setRevealed(false);
+      setSelectedArticle(null);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <View style={styles.centered}>
+        <ActivityIndicator size="large" color={COLORS.primary} />
+        <Text style={styles.mutedText}>正在准备复习队列...</Text>
+      </View>
+    );
+  }
+
+  if (!currentEntry) {
+    return (
+      <View style={styles.container}>
+        <View style={styles.topBar}>
+          <Pressable testID="review-back-button" onPress={onFinish}>
+            <Text style={styles.backText}>← 返回首页</Text>
+          </Pressable>
+        </View>
+        <View style={styles.centered}>
+          <Text testID="review-complete-title" style={styles.completeTitle}>
+            {completedCount > 0 ? '本轮复习已完成！' : '当前没有待复习词条'}
+          </Text>
+          <Text style={styles.mutedText}>
+            {completedCount > 0
+              ? `本次共完成 ${completedCount} 个词条的间隔重复调度。`
+              : '今日待复习与新词配额已全部完成。'}
+          </Text>
+          <Pressable
+            testID="review-done-home-button"
+            style={styles.primaryButton}
+            onPress={onFinish}
+          >
+            <Text style={styles.primaryButtonText}>回到学习首页</Text>
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
+
+  const articleIsCorrect =
+    isGermanNoun && selectedArticle !== null && selectedArticle === currentEntry.deArticle;
+  const articleColor = getArticleColor(currentEntry.deArticle);
+
+  return (
+    <View style={styles.container}>
+      <View style={styles.topBar}>
+        <Pressable testID="review-back-button" onPress={onFinish}>
+          <Text style={styles.backText}>← 返回</Text>
+        </Pressable>
+        <Text testID="review-queue-counter" style={styles.counterText}>
+          剩余 {queue.length} · 已完成 {completedCount}
+        </Text>
+      </View>
+
+      <ScrollView contentContainerStyle={styles.scrollContent}>
+        <Pressable
+          testID="review-card-surface"
+          style={styles.card}
+          onPress={handleFlip}
+          disabled={revealed || isGermanNoun}
+        >
+          <View style={styles.cardFront}>
+            {revealed && currentEntry.deArticle ? (
+              <Text
+                testID="revealed-term-with-article"
+                style={[styles.termText, { color: articleColor }]}
+              >
+                {currentEntry.deArticle} {currentEntry.term}
+              </Text>
+            ) : (
+              <Text testID="card-front-term" style={styles.termText}>
+                {currentEntry.term}
+              </Text>
+            )}
+
+            {!revealed && isGermanNoun && (
+              <Text testID="german-noun-hint" style={styles.hintText}>
+                请选择名词冠词（der / die / das）
+              </Text>
+            )}
+
+            {!revealed && !isGermanNoun && (
+              <Text testID="quick-flip-hint" style={styles.hintText}>
+                点击卡片显示释义与例句
+              </Text>
+            )}
+          </View>
+
+          {revealed && (
+            <View testID="card-back" style={styles.cardBack}>
+              {isGermanNoun && selectedArticle && (
+                <View
+                  testID="article-feedback-banner"
+                  style={[
+                    styles.feedbackBanner,
+                    articleIsCorrect ? styles.feedbackCorrect : styles.feedbackWrong,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.feedbackText,
+                      { color: articleIsCorrect ? COLORS.success : COLORS.danger },
+                    ]}
+                  >
+                    {articleIsCorrect
+                      ? `冠词正确：${currentEntry.deArticle}`
+                      : `你选了 ${selectedArticle}，正确冠词为 ${currentEntry.deArticle}`}
+                  </Text>
+                </View>
+              )}
+
+              <Text testID="card-meaning" style={styles.meaningText}>
+                {currentEntry.meaning}
+              </Text>
+
+              {(currentEntry.enIpa || currentEntry.enPos) && (
+                <Text style={styles.metaText}>
+                  {[currentEntry.enPos, currentEntry.enIpa].filter(Boolean).join(' · ')}
+                </Text>
+              )}
+
+              {currentEntry.dePlural ? (
+                <Text style={styles.metaText}>复数：{currentEntry.dePlural}</Text>
+              ) : null}
+
+              {currentEntry.deVerbForms ? (
+                <Text style={styles.metaText}>三态：{currentEntry.deVerbForms}</Text>
+              ) : null}
+
+              {currentEntry.exampleSentence ? (
+                <View style={styles.exampleBox}>
+                  <Text style={styles.exampleSentence}>{currentEntry.exampleSentence}</Text>
+                  {currentEntry.exampleTranslation ? (
+                    <Text style={styles.exampleTranslation}>
+                      {currentEntry.exampleTranslation}
+                    </Text>
+                  ) : null}
+                </View>
+              ) : null}
+
+              {currentEntry.bridgeTerm ? (
+                <Text style={styles.bridgeText}>英德对照：{currentEntry.bridgeTerm}</Text>
+              ) : null}
+
+              {currentEntry.notes ? (
+                <Text style={styles.notesText}>笔记：{currentEntry.notes}</Text>
+              ) : null}
+            </View>
+          )}
+        </Pressable>
+      </ScrollView>
+
+      <View style={styles.bottomDock}>
+        {!revealed && isGermanNoun && (
+          <View testID="article-choice-row" style={styles.articleRow}>
+            {ARTICLES.map((article) => {
+              const color = getArticleColor(article);
+              return (
+                <Pressable
+                  key={article}
+                  testID={`article-btn-${article}`}
+                  style={({ pressed }) => [
+                    styles.articleButton,
+                    { backgroundColor: color },
+                    pressed && styles.pressed,
+                  ]}
+                  onPress={() => handleSelectArticle(article)}
+                >
+                  <Text style={styles.articleButtonText}>{article}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        )}
+
+        {!revealed && !isGermanNoun && (
+          <Pressable
+            testID="reveal-answer-button"
+            style={({ pressed }) => [styles.revealButton, pressed && styles.pressed]}
+            onPress={handleFlip}
+          >
+            <Text style={styles.revealButtonText}>显示答案</Text>
+          </Pressable>
+        )}
+
+        {revealed && (
+          <View testID="rating-buttons-row" style={styles.ratingRow}>
+            {previews.map((item) => (
+              <Pressable
+                key={item.rating}
+                testID={`rating-btn-${item.rating}`}
+                disabled={submitting}
+                style={({ pressed }) => [
+                  styles.ratingButton,
+                  { borderColor: RATING_COLORS[item.rating] },
+                  pressed && styles.pressed,
+                ]}
+                onPress={() => void handleRate(item.rating)}
+              >
+                <Text style={[styles.ratingLabel, { color: RATING_COLORS[item.rating] }]}>
+                  {item.label}
+                </Text>
+                <Text style={styles.ratingInterval}>{item.intervalText}</Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: COLORS.background,
+  },
+  topBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    backgroundColor: COLORS.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.border,
+  },
+  backText: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: COLORS.primary,
+  },
+  counterText: {
+    fontSize: 13,
+    color: COLORS.textSecondary,
+    fontWeight: '500',
+  },
+  scrollContent: {
+    padding: 16,
+    flexGrow: 1,
+  },
+  card: {
+    backgroundColor: COLORS.surface,
+    borderRadius: 16,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    minHeight: 260,
+    justifyContent: 'center',
+  },
+  cardFront: {
+    alignItems: 'center',
+    paddingVertical: 16,
+  },
+  termText: {
+    fontSize: 32,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+    textAlign: 'center',
+  },
+  hintText: {
+    fontSize: 13,
+    color: COLORS.textSecondary,
+    marginTop: 12,
+  },
+  cardBack: {
+    marginTop: 18,
+    paddingTop: 18,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
+  },
+  feedbackBanner: {
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    marginBottom: 12,
+  },
+  feedbackCorrect: {
+    backgroundColor: '#DCFCE7',
+  },
+  feedbackWrong: {
+    backgroundColor: '#FEE2E2',
+  },
+  feedbackText: {
+    fontSize: 14,
+    fontWeight: '600',
+    textAlign: 'center',
+  },
+  meaningText: {
+    fontSize: 22,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+    marginBottom: 8,
+  },
+  metaText: {
+    fontSize: 14,
+    color: COLORS.textSecondary,
+    marginBottom: 4,
+  },
+  exampleBox: {
+    backgroundColor: COLORS.surfaceMuted,
+    borderRadius: 10,
+    padding: 12,
+    marginTop: 10,
+  },
+  exampleSentence: {
+    fontSize: 15,
+    color: COLORS.textPrimary,
+    fontWeight: '500',
+  },
+  exampleTranslation: {
+    fontSize: 13,
+    color: COLORS.textSecondary,
+    marginTop: 4,
+  },
+  bridgeText: {
+    fontSize: 13,
+    color: COLORS.primary,
+    marginTop: 10,
+    fontWeight: '500',
+  },
+  notesText: {
+    fontSize: 13,
+    color: COLORS.textSecondary,
+    marginTop: 6,
+  },
+  bottomDock: {
+    padding: 16,
+    backgroundColor: COLORS.surface,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
+  },
+  articleRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  articleButton: {
+    flex: 1,
+    paddingVertical: 16,
+    borderRadius: 12,
+    alignItems: 'center',
+  },
+  articleButtonText: {
+    color: COLORS.primaryText,
+    fontSize: 18,
+    fontWeight: '700',
+  },
+  revealButton: {
+    backgroundColor: COLORS.primary,
+    paddingVertical: 15,
+    borderRadius: 12,
+    alignItems: 'center',
+  },
+  revealButtonText: {
+    color: COLORS.primaryText,
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  ratingRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  ratingButton: {
+    flex: 1,
+    borderWidth: 1.5,
+    borderRadius: 10,
+    paddingVertical: 10,
+    alignItems: 'center',
+    backgroundColor: COLORS.surface,
+  },
+  ratingLabel: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  ratingInterval: {
+    fontSize: 11,
+    color: COLORS.textSecondary,
+    marginTop: 3,
+  },
+  centered: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  completeTitle: {
+    fontSize: 22,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+    marginBottom: 8,
+  },
+  mutedText: {
+    fontSize: 14,
+    color: COLORS.textSecondary,
+    textAlign: 'center',
+    marginBottom: 20,
+  },
+  primaryButton: {
+    backgroundColor: COLORS.primary,
+    borderRadius: 10,
+    paddingHorizontal: 24,
+    paddingVertical: 12,
+  },
+  primaryButtonText: {
+    color: COLORS.primaryText,
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  pressed: {
+    opacity: 0.8,
+  },
+});

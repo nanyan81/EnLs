@@ -72,3 +72,16 @@ export interface TrackSettings {
   dailyNewLimit: number;
   autoPlayTts: boolean;
 }
+
+export interface ReviewQueue {
+  languageTrack: LanguageTrack;
+  deckId: string | null;
+  dueCount: number;
+  newCount: number;
+  entries: Entry[];
+}
+
+export interface SubmitReviewResult {
+  updatedEntry: Entry;
+  shouldRequeueInSession: boolean;
+}
