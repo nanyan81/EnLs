@@ -132,4 +132,55 @@ describe('ReviewScreen', () => {
       expect(getByTestId('tts-warning-banner').props.children).toBe('未检测到德语语音包');
     });
   });
+
+  it('supports consecutive multi-step Review Undo and in-review quick edit without losing queue', async () => {
+    const { getByTestId } = await render(
+      <ReviewScreen service={service} languageTrack="de" onFinish={jest.fn()} />
+    );
+
+    // Card 1: Apfel
+    await waitFor(() => {
+      expect(getByTestId('card-front-term').props.children).toBe('Apfel');
+    });
+    await fireEvent.press(getByTestId('article-btn-der'));
+    await fireEvent.press(getByTestId('rating-btn-3'));
+
+    // Card 2: Tisch
+    await waitFor(() => {
+      expect(getByTestId('card-front-term').props.children).toBe('Tisch');
+    });
+    await fireEvent.press(getByTestId('article-btn-der'));
+    await fireEvent.press(getByTestId('rating-btn-4'));
+
+    // Card 3: Stuhl
+    await waitFor(() => {
+      expect(getByTestId('card-front-term').props.children).toBe('Stuhl');
+    });
+
+    // Undo once -> back to Tisch
+    await fireEvent.press(getByTestId('review-undo-button'));
+    await waitFor(() => {
+      expect(getByTestId('card-front-term').props.children).toBe('Tisch');
+    });
+
+    // Undo twice -> back to Apfel, and newRemainingToday restored to 20
+    await fireEvent.press(getByTestId('review-undo-button'));
+    await waitFor(() => {
+      expect(getByTestId('card-front-term').props.children).toBe('Apfel');
+    });
+    expect((await service.getDashboardSummary('de')).newRemainingToday).toBe(20);
+
+    // Reveal Apfel -> inline edit meaning -> save -> immediately updated in ReviewScreen
+    await fireEvent.press(getByTestId('article-btn-der'));
+    await fireEvent.press(getByTestId('review-edit-entry-button'));
+    await waitFor(() => {
+      expect(getByTestId('editor-meaning-input')).toBeTruthy();
+    });
+    await fireEvent.changeText(getByTestId('editor-meaning-input'), '红苹果');
+    await fireEvent.press(getByTestId('editor-save-button'));
+
+    await waitFor(() => {
+      expect(getByTestId('card-meaning').props.children).toBe('红苹果');
+    });
+  });
 });

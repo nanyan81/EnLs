@@ -37,6 +37,7 @@ import {
   LanguageTrack,
   ReviewQueue,
   ReviewRating,
+  ReviewState,
   SubmitReviewResult,
   TrackDashboardSummary,
   TrackSettings,
@@ -561,6 +562,8 @@ export class EnlsService {
     const wasNew = currentEntry.reviewState.state === 'New' ? 1 : 0;
     const nextState = applyReviewRating(currentEntry.reviewState, rating, now);
 
+    const logId = `rev-${entryId}-${now.getTime()}-${Math.random().toString(36).slice(2, 8)}`;
+
     await this.db.withTransaction(async () => {
       await this.db.run(
         `UPDATE entries
@@ -590,7 +593,6 @@ export class EnlsService {
         ]
       );
 
-      const logId = `rev-${entryId}-${now.getTime()}-${Math.random().toString(36).slice(2, 8)}`;
       await this.db.run(
         `INSERT INTO review_logs (id, entry_id, language_track, rating, was_new, reviewed_at, local_day)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -604,8 +606,54 @@ export class EnlsService {
         reviewState: nextState,
         updatedAt: nowIso,
       },
+      previousReviewState: currentEntry.reviewState,
+      reviewLogId: logId,
       shouldRequeueInSession: rating === 1,
     };
+  }
+
+  async undoReview(
+    entryId: string,
+    previousReviewState: ReviewState,
+    reviewLogId: string
+  ): Promise<Entry> {
+    const nowIso = this.clock.now().toISOString();
+    await this.db.withTransaction(async () => {
+      await this.db.run(
+        `UPDATE entries
+         SET fsrs_state = ?,
+             due_at = ?,
+             stability = ?,
+             difficulty = ?,
+             elapsed_days = ?,
+             scheduled_days = ?,
+             reps = ?,
+             lapses = ?,
+             last_review_at = ?,
+             updated_at = ?
+         WHERE id = ?`,
+        [
+          previousReviewState.state,
+          previousReviewState.dueAt,
+          previousReviewState.stability,
+          previousReviewState.difficulty,
+          previousReviewState.elapsedDays,
+          previousReviewState.scheduledDays,
+          previousReviewState.reps,
+          previousReviewState.lapses,
+          previousReviewState.lastReviewAt,
+          nowIso,
+          entryId,
+        ]
+      );
+      await this.db.run(`DELETE FROM review_logs WHERE id = ?`, [reviewLogId]);
+    });
+
+    const restored = await this.getEntryById(entryId);
+    if (!restored) {
+      throw new Error(`Entry not found after undo: ${entryId}`);
+    }
+    return restored;
   }
 
   async createDeck(track: LanguageTrack, name: string): Promise<Deck> {

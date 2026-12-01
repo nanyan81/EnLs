@@ -245,4 +245,23 @@ describe('EnlsService (Tickets 1 & 2: initialization, queue, FSRS scheduling)', 
     const reviewed = snapshot.entries.find((e) => e.id === entries[0].id);
     expect(reviewed?.reviewState.reps).toBe(1);
   });
+
+  it('atomically rolls back FSRS ReviewState and review_logs on undoReview', async () => {
+    await service.initialize();
+    const queueBefore = await service.buildReviewQueue('de');
+    const target = queueBefore.entries[0];
+
+    const res = await service.submitReview(target.id, 3);
+    expect((await service.getDashboardSummary('de')).newRemainingToday).toBe(19);
+    expect(res.updatedEntry.reviewState.reps).toBe(1);
+
+    const restored = await service.undoReview(
+      target.id,
+      res.previousReviewState,
+      res.reviewLogId
+    );
+    expect(restored.reviewState.state).toBe('New');
+    expect(restored.reviewState.reps).toBe(0);
+    expect((await service.getDashboardSummary('de')).newRemainingToday).toBe(20);
+  });
 });

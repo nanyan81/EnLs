@@ -83,6 +83,8 @@ export interface ReviewQueue {
 
 export interface SubmitReviewResult {
   updatedEntry: Entry;
+  previousReviewState: ReviewState;
+  reviewLogId: string;
   shouldRequeueInSession: boolean;
 }
 

@@ -11,8 +11,17 @@ import {
 import { GermanCharBar } from '../components/GermanCharBar';
 import { EnlsService } from '../domain/enlsService';
 import { evaluateSpelling, SpellingEvaluation } from '../domain/spelling';
-import { DeArticle, Entry, LanguageTrack, PracticeMode, ReviewRating } from '../domain/types';
+import { DeArticle, Entry, LanguageTrack, PracticeMode, ReviewRating, ReviewState } from '../domain/types';
 import { COLORS, getArticleColor } from '../theme/colors';
+import { EntryEditorScreen } from './EntryEditorScreen';
+
+interface UndoRecord {
+  entryId: string;
+  previousReviewState: ReviewState;
+  reviewLogId: string;
+  wasRequeued: boolean;
+  queueSnapshot: Entry[];
+}
 
 export interface ReviewScreenProps {
   service: EnlsService;
@@ -49,6 +58,8 @@ export function ReviewScreen({
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [completedCount, setCompletedCount] = useState(0);
+  const [undoStack, setUndoStack] = useState<UndoRecord[]>([]);
+  const [editingEntry, setEditingEntry] = useState<Entry | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const loadQueue = useCallback(async () => {
@@ -160,10 +171,25 @@ export function ReviewScreen({
     }
     setSubmitting(true);
     try {
-      const { updatedEntry, shouldRequeueInSession } = await service.submitReview(
-        currentEntry.id,
-        rating
-      );
+      const queueSnapshot = queue;
+      const {
+        updatedEntry,
+        previousReviewState,
+        reviewLogId,
+        shouldRequeueInSession,
+      } = await service.submitReview(currentEntry.id, rating);
+
+      setUndoStack((prev) => [
+        ...prev,
+        {
+          entryId: currentEntry.id,
+          previousReviewState,
+          reviewLogId,
+          wasRequeued: shouldRequeueInSession,
+          queueSnapshot,
+        },
+      ]);
+
       setQueue((prev) => {
         const rest = prev.slice(1);
         if (!shouldRequeueInSession) {
@@ -187,6 +213,61 @@ export function ReviewScreen({
     }
   };
 
+  const handleUndo = async () => {
+    if (undoStack.length === 0 || submitting) {
+      return;
+    }
+    const last = undoStack[undoStack.length - 1];
+    setSubmitting(true);
+    try {
+      const restored = await service.undoReview(
+        last.entryId,
+        last.previousReviewState,
+        last.reviewLogId
+      );
+      setUndoStack((prev) => prev.slice(0, -1));
+      setQueue([restored, ...last.queueSnapshot.slice(1)]);
+      if (!last.wasRequeued) {
+        setCompletedCount((c) => Math.max(0, c - 1));
+      }
+      setRevealed(false);
+      setSelectedArticle(null);
+      setSpellingInput('');
+      setSpellingResult(null);
+      setTtsWarning(null);
+      setAiExplanation(null);
+      setAiError(null);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (editingEntry) {
+    return (
+      <EntryEditorScreen
+        service={service}
+        languageTrack={languageTrack}
+        initialEntry={editingEntry}
+        onSaved={(saved) => {
+          setQueue((prev) => prev.map((item) => (item.id === saved.id ? saved : item)));
+          setEditingEntry(null);
+        }}
+        onDeleted={() => {
+          const deletedId = editingEntry.id;
+          setQueue((prev) => prev.filter((item) => item.id !== deletedId));
+          setEditingEntry(null);
+          setRevealed(false);
+          setSelectedArticle(null);
+          setSpellingInput('');
+          setSpellingResult(null);
+          setAiExplanation(null);
+          setAiError(null);
+        }}
+        onCancel={() => setEditingEntry(null)}
+      />
+    );
+  }
+
   if (loading) {
     return (
       <View style={styles.centered}>
@@ -203,6 +284,15 @@ export function ReviewScreen({
           <Pressable testID="review-back-button" onPress={onFinish}>
             <Text style={styles.backText}>← 返回首页</Text>
           </Pressable>
+          {undoStack.length > 0 ? (
+            <Pressable
+              testID="review-undo-button"
+              style={styles.modeToggleBtn}
+              onPress={() => void handleUndo()}
+            >
+              <Text style={styles.modeToggleText}>撤回上一条</Text>
+            </Pressable>
+          ) : null}
         </View>
         <View style={styles.centered}>
           <Text testID="review-complete-title" style={styles.completeTitle}>
@@ -238,15 +328,35 @@ export function ReviewScreen({
         <Text testID="review-queue-counter" style={styles.counterText}>
           剩余 {queue.length} · 已完成 {completedCount}
         </Text>
-        <Pressable
-          testID="practice-mode-toggle"
-          style={styles.modeToggleBtn}
-          onPress={handleTogglePracticeMode}
-        >
-          <Text style={styles.modeToggleText}>
-            {practiceMode === 'quick-flip' ? '切换拼写' : '切换速刷'}
-          </Text>
-        </Pressable>
+        <View style={styles.topRightActions}>
+          <Pressable
+            testID="review-undo-button"
+            disabled={undoStack.length === 0 || submitting}
+            style={[
+              styles.modeToggleBtn,
+              undoStack.length === 0 && styles.modeToggleBtnDisabled,
+            ]}
+            onPress={() => void handleUndo()}
+          >
+            <Text
+              style={[
+                styles.modeToggleText,
+                undoStack.length === 0 && styles.modeToggleTextDisabled,
+              ]}
+            >
+              撤回
+            </Text>
+          </Pressable>
+          <Pressable
+            testID="practice-mode-toggle"
+            style={styles.modeToggleBtn}
+            onPress={handleTogglePracticeMode}
+          >
+            <Text style={styles.modeToggleText}>
+              {practiceMode === 'quick-flip' ? '切换拼写' : '切换速刷'}
+            </Text>
+          </Pressable>
+        </View>
       </View>
 
       <ScrollView contentContainerStyle={styles.scrollContent}>
@@ -421,16 +531,25 @@ export function ReviewScreen({
               ) : null}
 
               <View style={styles.aiSection}>
-                <Pressable
-                  testID="review-ai-explain-button"
-                  disabled={aiLoading}
-                  style={({ pressed }) => [styles.aiExplainBtn, pressed && styles.pressed]}
-                  onPress={() => void handleAiExplain()}
-                >
-                  <Text style={styles.aiExplainBtnText}>
-                    {aiLoading ? 'AI 思考中...' : '✨ AI 讲一下'}
-                  </Text>
-                </Pressable>
+                <View style={styles.backActionRow}>
+                  <Pressable
+                    testID="review-ai-explain-button"
+                    disabled={aiLoading}
+                    style={({ pressed }) => [styles.aiExplainBtn, pressed && styles.pressed]}
+                    onPress={() => void handleAiExplain()}
+                  >
+                    <Text style={styles.aiExplainBtnText}>
+                      {aiLoading ? 'AI 思考中...' : '✨ AI 讲一下'}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    testID="review-edit-entry-button"
+                    style={({ pressed }) => [styles.editInlineBtn, pressed && styles.pressed]}
+                    onPress={() => setEditingEntry(currentEntry)}
+                  >
+                    <Text style={styles.editInlineBtnText}>✏️ 编辑词条</Text>
+                  </Pressable>
+                </View>
                 {aiExplanation ? (
                   <Text testID="review-ai-explanation" style={styles.aiExplanationText}>
                     {aiExplanation}
@@ -550,10 +669,39 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.border,
   },
+  topRightActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  modeToggleBtnDisabled: {
+    opacity: 0.45,
+  },
   modeToggleText: {
     fontSize: 12,
     fontWeight: '600',
     color: COLORS.primary,
+  },
+  modeToggleTextDisabled: {
+    color: COLORS.textSecondary,
+  },
+  backActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  editInlineBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 14,
+    backgroundColor: COLORS.surfaceMuted,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  editInlineBtnText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: COLORS.textPrimary,
   },
   spellingFront: {
     width: '100%',
