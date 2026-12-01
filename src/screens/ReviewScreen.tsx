@@ -5,10 +5,13 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
+import { GermanCharBar } from '../components/GermanCharBar';
 import { EnlsService } from '../domain/enlsService';
-import { DeArticle, Entry, LanguageTrack, ReviewRating } from '../domain/types';
+import { evaluateSpelling, SpellingEvaluation } from '../domain/spelling';
+import { DeArticle, Entry, LanguageTrack, PracticeMode, ReviewRating } from '../domain/types';
 import { COLORS, getArticleColor } from '../theme/colors';
 
 export interface ReviewScreenProps {
@@ -35,8 +38,11 @@ export function ReviewScreen({
 }: ReviewScreenProps) {
   const [queue, setQueue] = useState<Entry[]>([]);
   const [loading, setLoading] = useState(true);
+  const [practiceMode, setPracticeMode] = useState<PracticeMode>('quick-flip');
   const [revealed, setRevealed] = useState(false);
   const [selectedArticle, setSelectedArticle] = useState<DeArticle | null>(null);
+  const [spellingInput, setSpellingInput] = useState('');
+  const [spellingResult, setSpellingResult] = useState<SpellingEvaluation | null>(null);
   const [completedCount, setCompletedCount] = useState(0);
   const [submitting, setSubmitting] = useState(false);
 
@@ -79,9 +85,31 @@ export function ReviewScreen({
   };
 
   const handleFlip = () => {
-    if (!revealed && !isGermanNoun) {
+    if (!revealed && !isGermanNoun && practiceMode === 'quick-flip') {
       setRevealed(true);
     }
+  };
+
+  const handleTogglePracticeMode = () => {
+    setPracticeMode((prev) => (prev === 'quick-flip' ? 'spelling' : 'quick-flip'));
+    if (!revealed) {
+      setSpellingInput('');
+      setSpellingResult(null);
+      setSelectedArticle(null);
+    }
+  };
+
+  const handleSubmitSpelling = () => {
+    if (revealed || !currentEntry) {
+      return;
+    }
+    const evaluation = evaluateSpelling(spellingInput, currentEntry.term);
+    setSpellingResult(evaluation);
+    setRevealed(true);
+  };
+
+  const handleInsertGermanChar = (char: string) => {
+    setSpellingInput((prev) => prev + char);
   };
 
   const handleRate = async (rating: ReviewRating) => {
@@ -107,6 +135,8 @@ export function ReviewScreen({
       }
       setRevealed(false);
       setSelectedArticle(null);
+      setSpellingInput('');
+      setSpellingResult(null);
     } finally {
       setSubmitting(false);
     }
@@ -163,6 +193,15 @@ export function ReviewScreen({
         <Text testID="review-queue-counter" style={styles.counterText}>
           剩余 {queue.length} · 已完成 {completedCount}
         </Text>
+        <Pressable
+          testID="practice-mode-toggle"
+          style={styles.modeToggleBtn}
+          onPress={handleTogglePracticeMode}
+        >
+          <Text style={styles.modeToggleText}>
+            {practiceMode === 'quick-flip' ? '切换拼写' : '切换速刷'}
+          </Text>
+        </Pressable>
       </View>
 
       <ScrollView contentContainerStyle={styles.scrollContent}>
@@ -170,38 +209,91 @@ export function ReviewScreen({
           testID="review-card-surface"
           style={styles.card}
           onPress={handleFlip}
-          disabled={revealed || isGermanNoun}
+          disabled={revealed || isGermanNoun || practiceMode === 'spelling'}
         >
           <View style={styles.cardFront}>
-            {revealed && currentEntry.deArticle ? (
-              <Text
-                testID="revealed-term-with-article"
-                style={[styles.termText, { color: articleColor }]}
-              >
-                {currentEntry.deArticle} {currentEntry.term}
-              </Text>
+            {practiceMode === 'spelling' && !revealed ? (
+              <View style={styles.spellingFront}>
+                <Text testID="spelling-prompt-meaning" style={styles.spellingPrompt}>
+                  {currentEntry.meaning}
+                </Text>
+                <Text style={styles.hintText}>
+                  {currentEntry.deArticle
+                    ? `请拼写德语名词（${currentEntry.deArticle}）`
+                    : currentEntry.enPos
+                      ? `请拼写英语词条（${currentEntry.enPos}）`
+                      : '请拼写对应词条'}
+                </Text>
+                <TextInput
+                  testID="spelling-input"
+                  style={styles.spellingInput}
+                  value={spellingInput}
+                  onChangeText={setSpellingInput}
+                  placeholder="在此输入拼写..."
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  onSubmitEditing={handleSubmitSpelling}
+                />
+                {languageTrack === 'de' && (
+                  <GermanCharBar onInsert={handleInsertGermanChar} />
+                )}
+              </View>
             ) : (
-              <Text testID="card-front-term" style={styles.termText}>
-                {currentEntry.term}
-              </Text>
-            )}
+              <>
+                {revealed && currentEntry.deArticle ? (
+                  <Text
+                    testID="revealed-term-with-article"
+                    style={[styles.termText, { color: articleColor }]}
+                  >
+                    {currentEntry.deArticle} {currentEntry.term}
+                  </Text>
+                ) : (
+                  <Text testID="card-front-term" style={styles.termText}>
+                    {currentEntry.term}
+                  </Text>
+                )}
 
-            {!revealed && isGermanNoun && (
-              <Text testID="german-noun-hint" style={styles.hintText}>
-                请选择名词冠词（der / die / das）
-              </Text>
-            )}
+                {!revealed && isGermanNoun && (
+                  <Text testID="german-noun-hint" style={styles.hintText}>
+                    请选择名词冠词（der / die / das）
+                  </Text>
+                )}
 
-            {!revealed && !isGermanNoun && (
-              <Text testID="quick-flip-hint" style={styles.hintText}>
-                点击卡片显示释义与例句
-              </Text>
+                {!revealed && !isGermanNoun && (
+                  <Text testID="quick-flip-hint" style={styles.hintText}>
+                    点击卡片显示释义与例句
+                  </Text>
+                )}
+              </>
             )}
           </View>
 
           {revealed && (
             <View testID="card-back" style={styles.cardBack}>
-              {isGermanNoun && selectedArticle && (
+              {spellingResult && (
+                <View
+                  testID="spelling-feedback-banner"
+                  style={[
+                    styles.feedbackBanner,
+                    spellingResult.isCorrect ? styles.feedbackCorrect : styles.feedbackWrong,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.feedbackText,
+                      { color: spellingResult.isCorrect ? COLORS.success : COLORS.danger },
+                    ]}
+                  >
+                    {spellingResult.isCorrect
+                      ? '拼写正确！'
+                      : spellingResult.caseOnlyMismatch
+                        ? `字母正确，注意大小写：${spellingResult.expectedTerm}`
+                        : `拼写有误，标准答案：${spellingResult.expectedTerm}`}
+                  </Text>
+                </View>
+              )}
+
+              {practiceMode === 'quick-flip' && isGermanNoun && selectedArticle && (
                 <View
                   testID="article-feedback-banner"
                   style={[
@@ -264,7 +356,17 @@ export function ReviewScreen({
       </ScrollView>
 
       <View style={styles.bottomDock}>
-        {!revealed && isGermanNoun && (
+        {!revealed && practiceMode === 'spelling' && (
+          <Pressable
+            testID="submit-spelling-button"
+            style={({ pressed }) => [styles.revealButton, pressed && styles.pressed]}
+            onPress={handleSubmitSpelling}
+          >
+            <Text style={styles.revealButtonText}>提交拼写</Text>
+          </Pressable>
+        )}
+
+        {!revealed && practiceMode === 'quick-flip' && isGermanNoun && (
           <View testID="article-choice-row" style={styles.articleRow}>
             {ARTICLES.map((article) => {
               const color = getArticleColor(article);
@@ -286,7 +388,7 @@ export function ReviewScreen({
           </View>
         )}
 
-        {!revealed && !isGermanNoun && (
+        {!revealed && practiceMode === 'quick-flip' && !isGermanNoun && (
           <Pressable
             testID="reveal-answer-button"
             style={({ pressed }) => [styles.revealButton, pressed && styles.pressed]}
@@ -347,6 +449,42 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: COLORS.textSecondary,
     fontWeight: '500',
+  },
+  modeToggleBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: COLORS.surfaceMuted,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  modeToggleText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: COLORS.primary,
+  },
+  spellingFront: {
+    width: '100%',
+    alignItems: 'center',
+  },
+  spellingPrompt: {
+    fontSize: 24,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+    textAlign: 'center',
+  },
+  spellingInput: {
+    width: '100%',
+    marginTop: 16,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    fontSize: 18,
+    color: COLORS.textPrimary,
+    backgroundColor: COLORS.background,
+    textAlign: 'center',
   },
   scrollContent: {
     padding: 16,

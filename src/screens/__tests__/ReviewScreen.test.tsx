@@ -67,4 +67,43 @@ describe('ReviewScreen', () => {
     expect(getByTestId('card-meaning').props.children).toBe('完成；实现；达到');
     expect(getByTestId('rating-buttons-row')).toBeTruthy();
   });
+
+  it('supports switching to spelling PracticeMode with German char bar and submitting FSRS rating', async () => {
+    const onFinish = jest.fn();
+    const { getByTestId, queryByTestId } = await render(
+      <ReviewScreen service={service} languageTrack="de" onFinish={onFinish} />
+    );
+
+    await waitFor(() => {
+      expect(getByTestId('card-front-term').props.children).toBe('Apfel');
+    });
+
+    await fireEvent.press(getByTestId('practice-mode-toggle'));
+
+    await waitFor(() => {
+      expect(getByTestId('spelling-input')).toBeTruthy();
+    });
+    expect(getByTestId('german-char-bar')).toBeTruthy();
+    expect(getByTestId('spelling-prompt-meaning').props.children).toBe('苹果');
+
+    // Verify German special character bar inserts characters into spelling input
+    await fireEvent.changeText(getByTestId('spelling-input'), 'Apf');
+    await fireEvent.press(getByTestId('german-char-btn-ä'));
+    expect(getByTestId('spelling-input').props.value).toBe('Apfä');
+
+    // Type exact answer and submit
+    await fireEvent.changeText(getByTestId('spelling-input'), 'Apfel');
+    await fireEvent.press(getByTestId('submit-spelling-button'));
+
+    await waitFor(() => {
+      expect(getByTestId('spelling-feedback-banner')).toBeTruthy();
+    });
+    expect(getByTestId('rating-buttons-row')).toBeTruthy();
+
+    await fireEvent.press(getByTestId('rating-btn-3'));
+    await waitFor(() => {
+      expect(queryByTestId('spelling-feedback-banner')).toBeNull();
+    });
+    expect(getByTestId('spelling-prompt-meaning').props.children).toBe('桌子');
+  });
 });
