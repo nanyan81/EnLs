@@ -183,4 +183,36 @@ describe('EnlsService (Tickets 1 & 2: initialization, queue, FSRS scheduling)', 
     const decks = await service.listDecks('de');
     expect(decks.some((d) => d.id === customDeck.id)).toBe(false);
   });
+
+  it('imports UTF-8 CSV and JSON batches leniently, skipping malformed rows without aborting', async () => {
+    await service.initialize();
+    const deck = await service.createDeck('de', '导入测试');
+
+    const csvPayload = [
+      '\uFEFFterm,meaning,deArticle,dePlural,tags,exampleSentence',
+      'Krankenhaus,医院,das,die Krankenhäuser,"地点,医疗","Das Krankenhaus ist groß."',
+      ',缺少词头,der,,,',
+      'Bahn,火车;轨道,,,,',
+    ].join('\n');
+
+    const csvReport = await service.importEntries('de', deck.id, 'csv', csvPayload);
+    expect(csvReport.importedCount).toBe(2);
+    expect(csvReport.skippedCount).toBe(1);
+    expect(csvReport.errors).toHaveLength(1);
+
+    const jsonPayload = JSON.stringify([
+      { term: 'Zeitung', meaning: '报纸', deArticle: 'die', tags: ['日常', 'A1'] },
+      { term: 'missingMeaning' },
+    ]);
+    const jsonReport = await service.importEntries('de', deck.id, 'json', jsonPayload);
+    expect(jsonReport.importedCount).toBe(1);
+    expect(jsonReport.skippedCount).toBe(1);
+
+    const imported = await service.listEntries('de', { deckId: deck.id });
+    expect(imported).toHaveLength(3);
+    expect(imported.every((e) => e.reviewState.state === 'New')).toBe(true);
+
+    const queue = await service.buildReviewQueue('de', deck.id);
+    expect(queue.entries).toHaveLength(3);
+  });
 });

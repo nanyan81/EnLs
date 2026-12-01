@@ -9,7 +9,8 @@ import {
   View,
 } from 'react-native';
 import { EnlsService } from '../domain/enlsService';
-import { Deck, Entry, LanguageTrack } from '../domain/types';
+import { Deck, Entry, ImportReport, LanguageTrack } from '../domain/types';
+import { pickAndReadImportFile, PickedImportPayload } from '../storage/documentImport';
 import { COLORS, getArticleColor } from '../theme/colors';
 
 export interface LibraryScreenProps {
@@ -18,6 +19,7 @@ export interface LibraryScreenProps {
   onBack: () => void;
   onAddEntry: () => void;
   onEditEntry: (entry: Entry) => void;
+  onPickImportFile?: () => Promise<PickedImportPayload | null>;
 }
 
 export function LibraryScreen({
@@ -26,6 +28,7 @@ export function LibraryScreen({
   onBack,
   onAddEntry,
   onEditEntry,
+  onPickImportFile = pickAndReadImportFile,
 }: LibraryScreenProps) {
   const [decks, setDecks] = useState<Deck[]>([]);
   const [tags, setTags] = useState<string[]>([]);
@@ -35,6 +38,8 @@ export function LibraryScreen({
   const [search, setSearch] = useState('');
   const [newDeckName, setNewDeckName] = useState('');
   const [showNewDeckRow, setShowNewDeckRow] = useState(false);
+  const [importReport, setImportReport] = useState<ImportReport | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     await service.initialize();
@@ -63,6 +68,32 @@ export function LibraryScreen({
     setNewDeckName('');
     setShowNewDeckRow(false);
     await loadData();
+  };
+
+  const handleImport = async () => {
+    setImportError(null);
+    setImportReport(null);
+    try {
+      const targetDeckId = selectedDeckId ?? decks[0]?.id;
+      if (!targetDeckId) {
+        setImportError('请先创建一个牌组后再导入');
+        return;
+      }
+      const picked = await onPickImportFile();
+      if (!picked) {
+        return;
+      }
+      const report = await service.importEntries(
+        languageTrack,
+        targetDeckId,
+        picked.format,
+        picked.content
+      );
+      setImportReport(report);
+      await loadData();
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : '导入失败');
+    }
   };
 
   const renderEntry = ({ item }: { item: Entry }) => {
@@ -107,10 +138,34 @@ export function LibraryScreen({
         <Text style={styles.title}>
           {languageTrack === 'de' ? '德语词库' : '英语词库'}
         </Text>
-        <Pressable testID="library-add-entry-button" onPress={onAddEntry}>
-          <Text style={styles.addText}>+ 新增</Text>
-        </Pressable>
+        <View style={styles.topActions}>
+          <Pressable testID="library-import-button" onPress={() => void handleImport()}>
+            <Text style={styles.addText}>导入</Text>
+          </Pressable>
+          <Pressable testID="library-add-entry-button" onPress={onAddEntry}>
+            <Text style={styles.addText}>+ 新增</Text>
+          </Pressable>
+        </View>
       </View>
+
+      {importReport ? (
+        <View testID="import-report-banner" style={styles.reportBanner}>
+          <Text style={styles.reportText}>
+            导入完成：成功 {importReport.importedCount} 条，跳过 {importReport.skippedCount} 条
+          </Text>
+          {importReport.errors.slice(0, 3).map((err, idx) => (
+            <Text key={idx} style={styles.reportErrorDetail}>
+              • {err}
+            </Text>
+          ))}
+        </View>
+      ) : null}
+
+      {importError ? (
+        <View testID="import-error-banner" style={styles.reportBanner}>
+          <Text style={styles.reportErrorDetail}>{importError}</Text>
+        </View>
+      ) : null}
 
       <View style={styles.controls}>
         <TextInput
@@ -256,6 +311,27 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '700',
     color: COLORS.primary,
+  },
+  topActions: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  reportBanner: {
+    backgroundColor: '#EFF6FF',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.border,
+  },
+  reportText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: COLORS.primary,
+  },
+  reportErrorDetail: {
+    fontSize: 12,
+    color: COLORS.danger,
+    marginTop: 2,
   },
   controls: {
     backgroundColor: COLORS.surface,

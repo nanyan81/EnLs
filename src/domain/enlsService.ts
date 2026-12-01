@@ -1,6 +1,7 @@
 import { STARTER_DECKS } from '../data/starterPacks';
 import { applySchema } from '../storage/schema';
 import { applyReviewRating, previewRatings, RatingPreview } from './fsrsScheduler';
+import { parseImportPayload } from './importer';
 import { ClockPort, DatabasePort, noopTts, systemClock, TtsPort, TtsSpeakResult } from './ports';
 import {
   DeArticle,
@@ -10,6 +11,8 @@ import {
   EntryDraftInput,
   EntryUpdateInput,
   FsrsState,
+  ImportFormat,
+  ImportReport,
   LanguageTrack,
   ReviewQueue,
   ReviewRating,
@@ -742,6 +745,82 @@ export class EnlsService {
 
   async deleteEntry(entryId: string): Promise<void> {
     await this.db.run(`DELETE FROM entries WHERE id = ?`, [entryId]);
+  }
+
+  async importEntries(
+    track: LanguageTrack,
+    deckId: string,
+    format: ImportFormat,
+    rawText: string
+  ): Promise<ImportReport> {
+    const deck = await this.db.getFirst<DeckRow>(
+      `SELECT * FROM decks WHERE id = ? AND language_track = ?`,
+      [deckId, track]
+    );
+    if (!deck) {
+      throw new Error('目标牌组不存在或不属于当前语言空间');
+    }
+
+    const parsed = parseImportPayload(format, rawText, track);
+    if (parsed.validEntries.length === 0) {
+      return {
+        importedCount: 0,
+        skippedCount: parsed.skippedCount,
+        errors: parsed.errors,
+      };
+    }
+
+    const nowIso = this.clock.now().toISOString();
+    let importedCount = 0;
+
+    await this.db.withTransaction(async () => {
+      for (let i = 0; i < parsed.validEntries.length; i += 1) {
+        const item = parsed.validEntries[i];
+        const id = `imp-${track}-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`;
+        await this.db.run(
+          `INSERT INTO entries (
+            id, language_track, deck_id, term, meaning, example_sentence, example_translation,
+            notes, bridge_term, de_article, de_plural, de_verb_forms, en_ipa, en_pos,
+            fsrs_state, due_at, stability, difficulty, elapsed_days, scheduled_days, reps, lapses,
+            last_review_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'New', ?, 0, 0, 0, 0, 0, 0, NULL, ?, ?)`,
+          [
+            id,
+            track,
+            deckId,
+            item.term,
+            item.meaning,
+            item.exampleSentence ?? '',
+            item.exampleTranslation ?? '',
+            item.notes ?? '',
+            item.bridgeTerm ?? '',
+            track === 'de' ? (item.deArticle ?? null) : null,
+            track === 'de' ? (item.dePlural ?? '') : '',
+            track === 'de' ? (item.deVerbForms ?? '') : '',
+            track === 'en' ? (item.enIpa ?? '') : '',
+            track === 'en' ? (item.enPos ?? '') : '',
+            nowIso,
+            nowIso,
+            nowIso,
+          ]
+        );
+
+        const uniqueTags = Array.from(new Set((item.tags ?? []).map((t) => t.trim()).filter(Boolean)));
+        for (const tag of uniqueTags) {
+          await this.db.run(`INSERT OR IGNORE INTO entry_tags (entry_id, tag) VALUES (?, ?)`, [
+            id,
+            tag,
+          ]);
+        }
+        importedCount += 1;
+      }
+    });
+
+    return {
+      importedCount,
+      skippedCount: parsed.skippedCount,
+      errors: parsed.errors,
+    };
   }
 
   private async hydrateEntries(track: LanguageTrack, entryRows: EntryRow[]): Promise<Entry[]> {

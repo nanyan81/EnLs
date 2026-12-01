@@ -104,3 +104,11 @@ export interface EntryDraftInput {
 }
 
 export type EntryUpdateInput = Partial<Omit<EntryDraftInput, 'languageTrack'>>;
+
+export type ImportFormat = 'csv' | 'json';
+
+export interface ImportReport {
+  importedCount: number;
+  skippedCount: number;
+  errors: string[];
+}

@@ -68,4 +68,35 @@ describe('LibraryScreen & EntryEditorScreen', () => {
       expect(lib.queryByText('der Apfel')).toBeNull();
     });
   });
+
+  it('imports entries from a picked CSV payload and displays the import report', async () => {
+    const mockPick = jest.fn(async () => ({
+      format: 'csv' as const,
+      fileName: 'words.csv',
+      content: 'term,meaning,deArticle\nLampe,台灯,die\n,invalid,',
+    }));
+
+    const { getByTestId, getByText } = await render(
+      <LibraryScreen
+        service={service}
+        languageTrack="de"
+        onBack={jest.fn()}
+        onAddEntry={jest.fn()}
+        onEditEntry={jest.fn()}
+        onPickImportFile={mockPick}
+      />
+    );
+
+    await waitFor(() => {
+      expect(getByTestId('library-import-button')).toBeTruthy();
+    });
+
+    await fireEvent.press(getByTestId('library-import-button'));
+
+    await waitFor(() => {
+      expect(getByTestId('import-report-banner')).toBeTruthy();
+    });
+    expect(getByText('导入完成：成功 1 条，跳过 1 条')).toBeTruthy();
+    expect(getByText('die Lampe')).toBeTruthy();
+  });
 });
