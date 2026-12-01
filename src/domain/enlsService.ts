@@ -7,6 +7,8 @@ import {
   Deck,
   DeckSummary,
   Entry,
+  EntryDraftInput,
+  EntryUpdateInput,
   FsrsState,
   LanguageTrack,
   ReviewQueue,
@@ -371,7 +373,7 @@ export class EnlsService {
       `SELECT e.*
        FROM entries e
        WHERE ${conditions.join(' AND ')}
-       ORDER BY e.created_at ASC, e.id ASC`,
+       ORDER BY e.created_at DESC, e.id DESC`,
       params
     );
 
@@ -505,6 +507,241 @@ export class EnlsService {
       },
       shouldRequeueInSession: rating === 1,
     };
+  }
+
+  async createDeck(track: LanguageTrack, name: string): Promise<Deck> {
+    const cleanName = name.trim();
+    if (!cleanName) {
+      throw new Error('牌组名称不能为空');
+    }
+    const nowIso = this.clock.now().toISOString();
+    const id = `deck-${track}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    await this.db.run(
+      `INSERT INTO decks (id, language_track, name, is_starter, created_at, updated_at)
+       VALUES (?, ?, ?, 0, ?, ?)`,
+      [id, track, cleanName, nowIso, nowIso]
+    );
+    return {
+      id,
+      languageTrack: track,
+      name: cleanName,
+      isStarter: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+  }
+
+  async renameDeck(deckId: string, name: string): Promise<Deck> {
+    const cleanName = name.trim();
+    if (!cleanName) {
+      throw new Error('牌组名称不能为空');
+    }
+    const nowIso = this.clock.now().toISOString();
+    const result = await this.db.run(
+      `UPDATE decks SET name = ?, updated_at = ? WHERE id = ?`,
+      [cleanName, nowIso, deckId]
+    );
+    if (result.changes === 0) {
+      throw new Error(`Deck not found: ${deckId}`);
+    }
+    const row = await this.db.getFirst<DeckRow>(`SELECT * FROM decks WHERE id = ?`, [deckId]);
+    if (!row) {
+      throw new Error(`Deck not found: ${deckId}`);
+    }
+    return mapDeckRow(row);
+  }
+
+  async deleteDeck(deckId: string): Promise<void> {
+    await this.db.run(`DELETE FROM decks WHERE id = ?`, [deckId]);
+  }
+
+  async listTags(track: LanguageTrack): Promise<string[]> {
+    const rows = await this.db.getAll<{ tag: string }>(
+      `SELECT DISTINCT et.tag
+       FROM entry_tags et
+       INNER JOIN entries e ON e.id = et.entry_id
+       WHERE e.language_track = ?
+       ORDER BY et.tag ASC`,
+      [track]
+    );
+    return rows.map((r) => r.tag);
+  }
+
+  async getEntryById(entryId: string): Promise<Entry | null> {
+    const row = await this.db.getFirst<EntryRow>(`SELECT * FROM entries WHERE id = ?`, [entryId]);
+    if (!row) {
+      return null;
+    }
+    const tagRows = await this.db.getAll<{ tag: string }>(
+      `SELECT tag FROM entry_tags WHERE entry_id = ?`,
+      [entryId]
+    );
+    return mapEntryRow(
+      row,
+      tagRows.map((t) => t.tag)
+    );
+  }
+
+  async createEntry(input: EntryDraftInput): Promise<Entry> {
+    const term = input.term.trim();
+    const meaning = input.meaning.trim();
+    if (!term || !meaning) {
+      throw new Error('词头和中文释义为必填项');
+    }
+
+    const deck = await this.db.getFirst<DeckRow>(
+      `SELECT * FROM decks WHERE id = ? AND language_track = ?`,
+      [input.deckId, input.languageTrack]
+    );
+    if (!deck) {
+      throw new Error('所选牌组不存在或不属于当前语言空间');
+    }
+
+    const nowIso = this.clock.now().toISOString();
+    const id = `entry-${input.languageTrack}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const uniqueTags = Array.from(
+      new Set((input.tags ?? []).map((t) => t.trim()).filter(Boolean))
+    );
+
+    await this.db.withTransaction(async () => {
+      await this.db.run(
+        `INSERT INTO entries (
+          id, language_track, deck_id, term, meaning, example_sentence, example_translation,
+          notes, bridge_term, de_article, de_plural, de_verb_forms, en_ipa, en_pos,
+          fsrs_state, due_at, stability, difficulty, elapsed_days, scheduled_days, reps, lapses,
+          last_review_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'New', ?, 0, 0, 0, 0, 0, 0, NULL, ?, ?)`,
+        [
+          id,
+          input.languageTrack,
+          input.deckId,
+          term,
+          meaning,
+          (input.exampleSentence ?? '').trim(),
+          (input.exampleTranslation ?? '').trim(),
+          (input.notes ?? '').trim(),
+          (input.bridgeTerm ?? '').trim(),
+          input.languageTrack === 'de' ? (input.deArticle ?? null) : null,
+          input.languageTrack === 'de' ? (input.dePlural ?? '').trim() : '',
+          input.languageTrack === 'de' ? (input.deVerbForms ?? '').trim() : '',
+          input.languageTrack === 'en' ? (input.enIpa ?? '').trim() : '',
+          input.languageTrack === 'en' ? (input.enPos ?? '').trim() : '',
+          nowIso,
+          nowIso,
+          nowIso,
+        ]
+      );
+
+      for (const tag of uniqueTags) {
+        await this.db.run(`INSERT OR IGNORE INTO entry_tags (entry_id, tag) VALUES (?, ?)`, [
+          id,
+          tag,
+        ]);
+      }
+    });
+
+    const created = await this.getEntryById(id);
+    if (!created) {
+      throw new Error('Failed to load created entry');
+    }
+    return created;
+  }
+
+  async updateEntry(entryId: string, patch: EntryUpdateInput): Promise<Entry> {
+    const existing = await this.getEntryById(entryId);
+    if (!existing) {
+      throw new Error(`Entry not found: ${entryId}`);
+    }
+
+    const nextTerm = patch.term !== undefined ? patch.term.trim() : existing.term;
+    const nextMeaning = patch.meaning !== undefined ? patch.meaning.trim() : existing.meaning;
+    if (!nextTerm || !nextMeaning) {
+      throw new Error('词头和中文释义为必填项');
+    }
+
+    const nextDeckId = patch.deckId ?? existing.deckId;
+    const nowIso = this.clock.now().toISOString();
+
+    await this.db.withTransaction(async () => {
+      await this.db.run(
+        `UPDATE entries
+         SET deck_id = ?,
+             term = ?,
+             meaning = ?,
+             example_sentence = ?,
+             example_translation = ?,
+             notes = ?,
+             bridge_term = ?,
+             de_article = ?,
+             de_plural = ?,
+             de_verb_forms = ?,
+             en_ipa = ?,
+             en_pos = ?,
+             updated_at = ?
+         WHERE id = ?`,
+        [
+          nextDeckId,
+          nextTerm,
+          nextMeaning,
+          patch.exampleSentence !== undefined
+            ? patch.exampleSentence.trim()
+            : existing.exampleSentence,
+          patch.exampleTranslation !== undefined
+            ? patch.exampleTranslation.trim()
+            : existing.exampleTranslation,
+          patch.notes !== undefined ? patch.notes.trim() : existing.notes,
+          patch.bridgeTerm !== undefined ? patch.bridgeTerm.trim() : existing.bridgeTerm,
+          existing.languageTrack === 'de'
+            ? patch.deArticle !== undefined
+              ? patch.deArticle
+              : existing.deArticle
+            : null,
+          existing.languageTrack === 'de'
+            ? patch.dePlural !== undefined
+              ? patch.dePlural.trim()
+              : existing.dePlural
+            : '',
+          existing.languageTrack === 'de'
+            ? patch.deVerbForms !== undefined
+              ? patch.deVerbForms.trim()
+              : existing.deVerbForms
+            : '',
+          existing.languageTrack === 'en'
+            ? patch.enIpa !== undefined
+              ? patch.enIpa.trim()
+              : existing.enIpa
+            : '',
+          existing.languageTrack === 'en'
+            ? patch.enPos !== undefined
+              ? patch.enPos.trim()
+              : existing.enPos
+            : '',
+          nowIso,
+          entryId,
+        ]
+      );
+
+      if (patch.tags !== undefined) {
+        await this.db.run(`DELETE FROM entry_tags WHERE entry_id = ?`, [entryId]);
+        const uniqueTags = Array.from(new Set(patch.tags.map((t) => t.trim()).filter(Boolean)));
+        for (const tag of uniqueTags) {
+          await this.db.run(`INSERT OR IGNORE INTO entry_tags (entry_id, tag) VALUES (?, ?)`, [
+            entryId,
+            tag,
+          ]);
+        }
+      }
+    });
+
+    const updated = await this.getEntryById(entryId);
+    if (!updated) {
+      throw new Error('Failed to load updated entry');
+    }
+    return updated;
+  }
+
+  async deleteEntry(entryId: string): Promise<void> {
+    await this.db.run(`DELETE FROM entries WHERE id = ?`, [entryId]);
   }
 
   private async hydrateEntries(track: LanguageTrack, entryRows: EntryRow[]): Promise<Entry[]> {

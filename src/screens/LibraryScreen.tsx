@@ -1,0 +1,383 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  FlatList,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { EnlsService } from '../domain/enlsService';
+import { Deck, Entry, LanguageTrack } from '../domain/types';
+import { COLORS, getArticleColor } from '../theme/colors';
+
+export interface LibraryScreenProps {
+  service: EnlsService;
+  languageTrack: LanguageTrack;
+  onBack: () => void;
+  onAddEntry: () => void;
+  onEditEntry: (entry: Entry) => void;
+}
+
+export function LibraryScreen({
+  service,
+  languageTrack,
+  onBack,
+  onAddEntry,
+  onEditEntry,
+}: LibraryScreenProps) {
+  const [decks, setDecks] = useState<Deck[]>([]);
+  const [tags, setTags] = useState<string[]>([]);
+  const [entries, setEntries] = useState<Entry[]>([]);
+  const [selectedDeckId, setSelectedDeckId] = useState<string | undefined>(undefined);
+  const [selectedTag, setSelectedTag] = useState<string | undefined>(undefined);
+  const [search, setSearch] = useState('');
+  const [newDeckName, setNewDeckName] = useState('');
+  const [showNewDeckRow, setShowNewDeckRow] = useState(false);
+
+  const loadData = useCallback(async () => {
+    await service.initialize();
+    const [loadedDecks, loadedTags, loadedEntries] = await Promise.all([
+      service.listDecks(languageTrack),
+      service.listTags(languageTrack),
+      service.listEntries(languageTrack, {
+        deckId: selectedDeckId,
+        tag: selectedTag,
+        search,
+      }),
+    ]);
+    setDecks(loadedDecks);
+    setTags(loadedTags);
+    setEntries(loadedEntries);
+  }, [service, languageTrack, selectedDeckId, selectedTag, search]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const handleCreateDeck = async () => {
+    const clean = newDeckName.trim();
+    if (!clean) return;
+    await service.createDeck(languageTrack, clean);
+    setNewDeckName('');
+    setShowNewDeckRow(false);
+    await loadData();
+  };
+
+  const renderEntry = ({ item }: { item: Entry }) => {
+    const articleColor = getArticleColor(item.deArticle);
+    return (
+      <Pressable
+        testID={`library-entry-${item.id}`}
+        style={({ pressed }) => [styles.entryCard, pressed && styles.pressed]}
+        onPress={() => onEditEntry(item)}
+      >
+        <View style={styles.entryHeader}>
+          <Text style={[styles.entryTerm, { color: articleColor }]}>
+            {item.deArticle ? `${item.deArticle} ${item.term}` : item.term}
+          </Text>
+          <Pressable
+            testID={`library-tts-${item.id}`}
+            onPress={() => void service.speakEntryTerm(item)}
+          >
+            <Text style={styles.ttsIcon}>🔊</Text>
+          </Pressable>
+        </View>
+        <Text style={styles.entryMeaning}>{item.meaning}</Text>
+        {item.tags.length > 0 ? (
+          <View style={styles.tagList}>
+            {item.tags.map((tag) => (
+              <Text key={tag} style={styles.tagBadge}>
+                #{tag}
+              </Text>
+            ))}
+          </View>
+        ) : null}
+      </Pressable>
+    );
+  };
+
+  return (
+    <View style={styles.container}>
+      <View style={styles.topBar}>
+        <Pressable testID="library-back-button" onPress={onBack}>
+          <Text style={styles.backText}>← 返回</Text>
+        </Pressable>
+        <Text style={styles.title}>
+          {languageTrack === 'de' ? '德语词库' : '英语词库'}
+        </Text>
+        <Pressable testID="library-add-entry-button" onPress={onAddEntry}>
+          <Text style={styles.addText}>+ 新增</Text>
+        </Pressable>
+      </View>
+
+      <View style={styles.controls}>
+        <TextInput
+          testID="library-search-input"
+          style={styles.searchInput}
+          value={search}
+          onChangeText={setSearch}
+          placeholder="搜索词头或中文释义..."
+        />
+
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.filterRow}
+        >
+          <Pressable
+            testID="library-deck-all"
+            style={[styles.filterChip, !selectedDeckId && styles.filterChipActive]}
+            onPress={() => setSelectedDeckId(undefined)}
+          >
+            <Text style={[styles.filterText, !selectedDeckId && styles.filterTextActive]}>
+              全部牌组
+            </Text>
+          </Pressable>
+          {decks.map((d) => {
+            const active = selectedDeckId === d.id;
+            return (
+              <Pressable
+                key={d.id}
+                testID={`library-deck-filter-${d.id}`}
+                style={[styles.filterChip, active && styles.filterChipActive]}
+                onPress={() => setSelectedDeckId(active ? undefined : d.id)}
+              >
+                <Text style={[styles.filterText, active && styles.filterTextActive]}>
+                  {d.name}
+                </Text>
+              </Pressable>
+            );
+          })}
+          <Pressable
+            testID="library-new-deck-toggle"
+            style={styles.filterChip}
+            onPress={() => setShowNewDeckRow((v) => !v)}
+          >
+            <Text style={styles.filterText}>+ 新建牌组</Text>
+          </Pressable>
+        </ScrollView>
+
+        {showNewDeckRow ? (
+          <View style={styles.newDeckRow}>
+            <TextInput
+              testID="library-new-deck-input"
+              style={[styles.searchInput, { flex: 1, marginBottom: 0 }]}
+              value={newDeckName}
+              onChangeText={setNewDeckName}
+              placeholder="输入新牌组名称..."
+            />
+            <Pressable
+              testID="library-new-deck-submit"
+              style={styles.newDeckBtn}
+              onPress={() => void handleCreateDeck()}
+            >
+              <Text style={styles.newDeckBtnText}>创建</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        {tags.length > 0 ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.filterRow}
+          >
+            <Pressable
+              testID="library-tag-all"
+              style={[styles.tagChip, !selectedTag && styles.tagChipActive]}
+              onPress={() => setSelectedTag(undefined)}
+            >
+              <Text style={[styles.filterText, !selectedTag && styles.filterTextActive]}>
+                全部标签
+              </Text>
+            </Pressable>
+            {tags.map((tag) => {
+              const active = selectedTag === tag;
+              return (
+                <Pressable
+                  key={tag}
+                  testID={`library-tag-filter-${tag}`}
+                  style={[styles.tagChip, active && styles.tagChipActive]}
+                  onPress={() => setSelectedTag(active ? undefined : tag)}
+                >
+                  <Text style={[styles.filterText, active && styles.filterTextActive]}>
+                    #{tag}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        ) : null}
+      </View>
+
+      <FlatList
+        data={entries}
+        keyExtractor={(item) => item.id}
+        renderItem={renderEntry}
+        contentContainerStyle={styles.listContent}
+        ListEmptyComponent={
+          <View style={styles.emptyBox}>
+            <Text style={styles.emptyText}>没有匹配的词条</Text>
+          </View>
+        }
+      />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: COLORS.background,
+  },
+  topBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    backgroundColor: COLORS.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.border,
+  },
+  backText: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: COLORS.primary,
+  },
+  title: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+  },
+  addText: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: COLORS.primary,
+  },
+  controls: {
+    backgroundColor: COLORS.surface,
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.border,
+  },
+  searchInput: {
+    backgroundColor: COLORS.background,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    fontSize: 14,
+    color: COLORS.textPrimary,
+    marginBottom: 10,
+  },
+  filterRow: {
+    gap: 8,
+    paddingBottom: 8,
+  },
+  filterChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 16,
+    backgroundColor: COLORS.surfaceMuted,
+  },
+  filterChipActive: {
+    backgroundColor: COLORS.primary,
+  },
+  tagChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 14,
+    backgroundColor: COLORS.background,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  tagChipActive: {
+    backgroundColor: COLORS.primary,
+    borderColor: COLORS.primary,
+  },
+  filterText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: COLORS.textSecondary,
+  },
+  filterTextActive: {
+    color: COLORS.primaryText,
+  },
+  newDeckRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 8,
+  },
+  newDeckBtn: {
+    backgroundColor: COLORS.primary,
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    justifyContent: 'center',
+  },
+  newDeckBtnText: {
+    color: COLORS.primaryText,
+    fontWeight: '600',
+    fontSize: 13,
+  },
+  listContent: {
+    padding: 16,
+    paddingBottom: 32,
+  },
+  entryCard: {
+    backgroundColor: COLORS.surface,
+    borderRadius: 12,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    marginBottom: 10,
+  },
+  entryHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  entryTerm: {
+    fontSize: 17,
+    fontWeight: '700',
+  },
+  ttsIcon: {
+    fontSize: 16,
+    paddingHorizontal: 4,
+  },
+  entryMeaning: {
+    fontSize: 14,
+    color: COLORS.textPrimary,
+    marginTop: 4,
+  },
+  tagList: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 8,
+  },
+  tagBadge: {
+    fontSize: 11,
+    color: COLORS.textSecondary,
+    backgroundColor: COLORS.surfaceMuted,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 8,
+  },
+  emptyBox: {
+    paddingVertical: 40,
+    alignItems: 'center',
+  },
+  emptyText: {
+    color: COLORS.textSecondary,
+    fontSize: 14,
+  },
+  pressed: {
+    opacity: 0.8,
+  },
+});

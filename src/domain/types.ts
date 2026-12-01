@@ -85,3 +85,22 @@ export interface SubmitReviewResult {
   updatedEntry: Entry;
   shouldRequeueInSession: boolean;
 }
+
+export interface EntryDraftInput {
+  languageTrack: LanguageTrack;
+  deckId: string;
+  term: string;
+  meaning: string;
+  exampleSentence?: string;
+  exampleTranslation?: string;
+  notes?: string;
+  bridgeTerm?: string;
+  tags?: string[];
+  deArticle?: DeArticle | null;
+  dePlural?: string;
+  deVerbForms?: string;
+  enIpa?: string;
+  enPos?: string;
+}
+
+export type EntryUpdateInput = Partial<Omit<EntryDraftInput, 'languageTrack'>>;

@@ -146,4 +146,41 @@ describe('EnlsService (Tickets 1 & 2: initialization, queue, FSRS scheduling)', 
     expect(failRes.ok).toBe(false);
     expect(failRes.message).toBe('缺少德语语音包');
   });
+
+  it('supports Deck and Entry CRUD and makes newly created entries schedulable', async () => {
+    await service.initialize();
+
+    const customDeck = await service.createDeck('de', '日常随手记');
+    const renamedDeck = await service.renameDeck(customDeck.id, '日常德语笔记');
+    expect(renamedDeck.name).toBe('日常德语笔记');
+
+    const created = await service.createEntry({
+      languageTrack: 'de',
+      deckId: customDeck.id,
+      term: 'Fenster',
+      meaning: '窗户',
+      deArticle: 'das',
+      dePlural: 'die Fenster',
+      tags: ['家居', 'A1'],
+    });
+    expect(created.reviewState.state).toBe('New');
+    expect(created.tags).toEqual(expect.arrayContaining(['家居', 'A1']));
+
+    const queue = await service.buildReviewQueue('de', customDeck.id);
+    expect(queue.entries.map((e) => e.id)).toEqual([created.id]);
+
+    const updated = await service.updateEntry(created.id, {
+      meaning: '窗户；窗口',
+      tags: ['建筑'],
+    });
+    expect(updated.meaning).toBe('窗户；窗口');
+    expect(updated.tags).toEqual(['建筑']);
+
+    await service.deleteEntry(created.id);
+    expect(await service.getEntryById(created.id)).toBeNull();
+
+    await service.deleteDeck(customDeck.id);
+    const decks = await service.listDecks('de');
+    expect(decks.some((d) => d.id === customDeck.id)).toBe(false);
+  });
 });

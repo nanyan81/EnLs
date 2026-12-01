@@ -17,6 +17,7 @@ export interface HomeScreenProps {
   initialTrack?: LanguageTrack;
   onStartReview?: (track: LanguageTrack, deckId?: string) => void;
   onQuickAdd?: (track: LanguageTrack) => void;
+  onOpenLibrary?: (track: LanguageTrack) => void;
   onOpenSettings?: () => void;
 }
 
@@ -30,6 +31,7 @@ export function HomeScreen({
   initialTrack = 'de',
   onStartReview,
   onQuickAdd,
+  onOpenLibrary,
   onOpenSettings,
 }: HomeScreenProps) {
   const [activeTrack, setActiveTrack] = useState<LanguageTrack>(initialTrack);
@@ -102,15 +104,26 @@ export function HomeScreen({
       <View style={styles.header}>
         <View style={styles.titleRow}>
           <Text style={styles.appTitle}>EnLS</Text>
-          {onOpenSettings ? (
-            <Pressable
-              testID="open-settings-button"
-              style={styles.settingsBtn}
-              onPress={onOpenSettings}
-            >
-              <Text style={styles.settingsBtnText}>设置</Text>
-            </Pressable>
-          ) : null}
+          <View style={styles.headerActions}>
+            {onOpenLibrary ? (
+              <Pressable
+                testID="open-library-button"
+                style={styles.settingsBtn}
+                onPress={() => onOpenLibrary(activeTrack)}
+              >
+                <Text style={styles.settingsBtnText}>词库</Text>
+              </Pressable>
+            ) : null}
+            {onOpenSettings ? (
+              <Pressable
+                testID="open-settings-button"
+                style={styles.settingsBtn}
+                onPress={onOpenSettings}
+              >
+                <Text style={styles.settingsBtnText}>设置</Text>
+              </Pressable>
+            ) : null}
+          </View>
         </View>
         <View style={styles.trackSwitcher} accessibilityRole="tablist">
           {(['de', 'en'] as const).map((track) => {
@@ -227,6 +240,10 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 12,
+  },
+  headerActions: {
+    flexDirection: 'row',
+    gap: 8,
   },
   settingsBtn: {
     paddingHorizontal: 12,
