@@ -59,4 +59,29 @@ describe('SettingsScreen', () => {
     });
     expect(getByTestId('settings-status-message').props.children).toContain('备份已导出');
   });
+
+  it('restores JSON backup via one-tap button and shows restore summary', async () => {
+    await service.initialize();
+    const backupJson = await service.exportBackupJson();
+    const pickBackupMock = jest.fn(async () => backupJson);
+
+    const { getByTestId } = await render(
+      <SettingsScreen
+        service={service}
+        onBack={jest.fn()}
+        onPickBackupJson={pickBackupMock}
+      />
+    );
+
+    await waitFor(() => {
+      expect(getByTestId('settings-restore-backup-button')).toBeTruthy();
+    });
+
+    await fireEvent.press(getByTestId('settings-restore-backup-button'));
+
+    await waitFor(() => {
+      expect(getByTestId('settings-status-message').props.children).toContain('备份已恢复');
+    });
+    expect(pickBackupMock).toHaveBeenCalledTimes(1);
+  });
 });

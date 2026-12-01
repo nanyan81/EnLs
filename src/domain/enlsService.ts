@@ -40,6 +40,7 @@ import {
   ImportFormat,
   ImportReport,
   LanguageTrack,
+  RestoreBackupReport,
   ReviewQueue,
   ReviewRating,
   ReviewState,
@@ -1210,6 +1211,182 @@ export class EnlsService {
     };
 
     return JSON.stringify(snapshot, null, 2);
+  }
+
+  async restoreBackupJson(rawJson: string): Promise<RestoreBackupReport> {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawJson.trim());
+    } catch {
+      throw new Error('备份文件不是有效的 JSON 格式，已取消恢复（现有数据未受影响）。');
+    }
+
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('备份文件结构无效，已取消恢复。');
+    }
+
+    const snap = parsed as Partial<BackupSnapshot>;
+    if (snap.schemaVersion !== 1 || !Array.isArray(snap.decks) || !Array.isArray(snap.entries)) {
+      throw new Error('备份文件版本不支持或缺少 decks / entries 字段，已取消恢复。');
+    }
+
+    const deckIdSet = new Set<string>();
+    for (const d of snap.decks) {
+      if (
+        !d ||
+        typeof d.id !== 'string' ||
+        !d.id.trim() ||
+        (d.languageTrack !== 'en' && d.languageTrack !== 'de') ||
+        typeof d.name !== 'string' ||
+        !d.name.trim()
+      ) {
+        throw new Error('备份文件包含非法牌组记录，已取消恢复。');
+      }
+      deckIdSet.add(d.id);
+    }
+
+    for (const e of snap.entries) {
+      if (
+        !e ||
+        typeof e.id !== 'string' ||
+        !e.id.trim() ||
+        (e.languageTrack !== 'en' && e.languageTrack !== 'de') ||
+        typeof e.deckId !== 'string' ||
+        !deckIdSet.has(e.deckId) ||
+        typeof e.term !== 'string' ||
+        !e.term.trim() ||
+        typeof e.meaning !== 'string' ||
+        !e.meaning.trim() ||
+        !e.reviewState ||
+        typeof e.reviewState.dueAt !== 'string'
+      ) {
+        throw new Error('备份文件包含非法词条或缺失复习状态，已取消恢复。');
+      }
+    }
+
+    const nowIso = this.clock.now().toISOString();
+
+    await this.db.withTransaction(async () => {
+      await this.db.run(`DELETE FROM entry_tags`);
+      await this.db.run(`DELETE FROM review_logs`);
+      await this.db.run(`DELETE FROM entries`);
+      await this.db.run(`DELETE FROM decks`);
+
+      for (const d of snap.decks!) {
+        await this.db.run(
+          `INSERT INTO decks (id, language_track, name, is_starter, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [
+            d.id,
+            d.languageTrack,
+            d.name,
+            d.isStarter ? 1 : 0,
+            d.createdAt || nowIso,
+            d.updatedAt || nowIso,
+          ]
+        );
+      }
+
+      for (const e of snap.entries!) {
+        const rs = e.reviewState;
+        await this.db.run(
+          `INSERT INTO entries (
+            id, language_track, deck_id, term, meaning, example_sentence, example_translation,
+            notes, bridge_term, de_article, de_plural, de_verb_forms, en_ipa, en_pos,
+            fsrs_state, due_at, stability, difficulty, elapsed_days, scheduled_days, reps, lapses,
+            last_review_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            e.id,
+            e.languageTrack,
+            e.deckId,
+            e.term,
+            e.meaning,
+            e.exampleSentence ?? '',
+            e.exampleTranslation ?? '',
+            e.notes ?? '',
+            e.bridgeTerm ?? '',
+            e.languageTrack === 'de' ? (e.deArticle ?? null) : null,
+            e.languageTrack === 'de' ? (e.dePlural ?? '') : '',
+            e.languageTrack === 'de' ? (e.deVerbForms ?? '') : '',
+            e.languageTrack === 'en' ? (e.enIpa ?? '') : '',
+            e.languageTrack === 'en' ? (e.enPos ?? '') : '',
+            rs.state || 'New',
+            rs.dueAt,
+            Number(rs.stability) || 0,
+            Number(rs.difficulty) || 0,
+            Number(rs.elapsedDays) || 0,
+            Number(rs.scheduledDays) || 0,
+            Number(rs.reps) || 0,
+            Number(rs.lapses) || 0,
+            rs.lastReviewAt ?? null,
+            e.createdAt || nowIso,
+            e.updatedAt || nowIso,
+          ]
+        );
+
+        const uniqueTags = Array.from(
+          new Set((e.tags ?? []).map((t) => String(t).trim()).filter(Boolean))
+        );
+        for (const tag of uniqueTags) {
+          await this.db.run(`INSERT OR IGNORE INTO entry_tags (entry_id, tag) VALUES (?, ?)`, [
+            e.id,
+            tag,
+          ]);
+        }
+      }
+
+      if (snap.settings?.tracks && Array.isArray(snap.settings.tracks)) {
+        for (const ts of snap.settings.tracks) {
+          if (ts.languageTrack === 'en' || ts.languageTrack === 'de') {
+            const limit = Math.max(0, Math.floor(Number(ts.dailyNewLimit) || 20));
+            await this.db.run(
+              `INSERT INTO track_settings (language_track, daily_new_limit, auto_play_tts)
+               VALUES (?, ?, ?)
+               ON CONFLICT(language_track) DO UPDATE SET
+                 daily_new_limit = excluded.daily_new_limit,
+                 auto_play_tts = excluded.auto_play_tts`,
+              [ts.languageTrack, limit, ts.autoPlayTts ? 1 : 0]
+            );
+          }
+        }
+      }
+
+      if (snap.settings?.ai) {
+        const ai = snap.settings.ai;
+        if (ai.provider === 'gemini' || ai.provider === 'openai-compatible') {
+          await this.db.run(
+            `INSERT INTO meta (key, value) VALUES ('ai_provider', ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+            [ai.provider]
+          );
+        }
+        if (typeof ai.baseUrl === 'string' && ai.baseUrl.trim()) {
+          await this.db.run(
+            `INSERT INTO meta (key, value) VALUES ('ai_base_url', ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+            [ai.baseUrl.trim()]
+          );
+        }
+        if (typeof ai.model === 'string' && ai.model.trim()) {
+          await this.db.run(
+            `INSERT INTO meta (key, value) VALUES ('ai_model', ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+            [ai.model.trim()]
+          );
+        }
+      }
+
+      await this.db.run(
+        `INSERT INTO meta (key, value) VALUES ('starter_seeded', '1')
+         ON CONFLICT(key) DO UPDATE SET value = '1'`
+      );
+    });
+
+    return {
+      restoredDecks: snap.decks.length,
+      restoredEntries: snap.entries.length,
+    };
   }
 
   async getStudyStats(track: LanguageTrack): Promise<StudyStats> {

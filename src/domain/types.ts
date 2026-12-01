@@ -198,3 +198,8 @@ export interface AudioCacheStats {
   fileCount: number;
   totalBytes: number;
 }
+
+export interface RestoreBackupReport {
+  restoredDecks: number;
+  restoredEntries: number;
+}

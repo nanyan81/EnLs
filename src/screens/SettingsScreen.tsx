@@ -21,18 +21,26 @@ import {
   VoiceSourceMode,
 } from '../domain/types';
 import { shareBackupJsonFile } from '../storage/documentExport';
+import { pickAndReadImportFile } from '../storage/documentImport';
 import { COLORS } from '../theme/colors';
 
 export interface SettingsScreenProps {
   service: EnlsService;
   onBack: () => void;
   onExportFile?: (jsonContent: string, fileName: string) => Promise<void>;
+  onPickBackupJson?: () => Promise<string | null>;
+}
+
+async function defaultPickBackupJson(): Promise<string | null> {
+  const picked = await pickAndReadImportFile();
+  return picked ? picked.content : null;
 }
 
 export function SettingsScreen({
   service,
   onBack,
   onExportFile = shareBackupJsonFile,
+  onPickBackupJson = defaultPickBackupJson,
 }: SettingsScreenProps) {
   const [loading, setLoading] = useState(true);
   const [deLimitInput, setDeLimitInput] = useState('20');
@@ -149,6 +157,22 @@ export function SettingsScreen({
       setStatusMessage(`备份已导出（${fileName}），不包含任何 API Key。`);
     } catch (err) {
       setStatusMessage(err instanceof Error ? err.message : '导出备份失败');
+    }
+  };
+
+  const handleRestoreBackup = async () => {
+    try {
+      const rawJson = await onPickBackupJson();
+      if (!rawJson) {
+        return;
+      }
+      const report = await service.restoreBackupJson(rawJson);
+      await loadSettings();
+      setStatusMessage(
+        `备份已恢复：共还原 ${report.restoredDecks} 个牌组、${report.restoredEntries} 个词条（本机 API Key 已保留）。`
+      );
+    } catch (err) {
+      setStatusMessage(err instanceof Error ? err.message : '恢复备份失败');
     }
   };
 
@@ -494,6 +518,14 @@ export function SettingsScreen({
             onPress={() => void handleExportBackup()}
           >
             <Text style={styles.exportButtonText}>一键导出 JSON 备份</Text>
+          </Pressable>
+
+          <Pressable
+            testID="settings-restore-backup-button"
+            style={({ pressed }) => [styles.exportButton, pressed && styles.pressed]}
+            onPress={() => void handleRestoreBackup()}
+          >
+            <Text style={styles.exportButtonText}>从 JSON 备份导入恢复</Text>
           </Pressable>
         </ScrollView>
       )}

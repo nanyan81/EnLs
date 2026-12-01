@@ -294,4 +294,51 @@ describe('EnlsService (Tickets 1 & 2: initialization, queue, FSRS scheduling)', 
     expect(enStats.reviewedToday).toBe(0);
     expect(enStats.streakDays).toBe(0);
   });
+
+  it('restores a full JSON backup atomically while preserving SecureStore keys and rejecting malformed files', async () => {
+    await service.initialize();
+    await service.updateSettings('de', { dailyNewLimit: 15, autoPlayTts: true });
+    await service.updateAiConfig({
+      provider: 'gemini',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gemini-2.5-flash',
+      apiKey: 'keep-my-local-key',
+    });
+
+    const customDeck = await service.createDeck('de', '旅行德语');
+    const customEntry = await service.createEntry({
+      languageTrack: 'de',
+      deckId: customDeck.id,
+      term: 'Flughafen',
+      meaning: '机场',
+      deArticle: 'der',
+      tags: ['出行'],
+    });
+    await service.submitReview(customEntry.id, 4);
+
+    const exportedJson = await service.exportBackupJson();
+
+    // Corrupt local data: delete custom deck and reset settings
+    await service.deleteDeck(customDeck.id);
+    await service.updateSettings('de', { dailyNewLimit: 5, autoPlayTts: false });
+
+    // Malformed backup must be rejected without touching existing data
+    await expect(service.restoreBackupJson('{broken json')).rejects.toThrow('不是有效的 JSON');
+    await expect(service.restoreBackupJson(JSON.stringify({ schemaVersion: 99 }))).rejects.toThrow(
+      '版本不支持'
+    );
+    expect((await service.getSettings('de')).dailyNewLimit).toBe(5);
+
+    // Valid backup restores deck, entry, tags, FSRS reps, and track settings
+    const report = await service.restoreBackupJson(exportedJson);
+    expect(report.restoredDecks).toBe(3);
+    expect(report.restoredEntries).toBe(81);
+
+    const restoredEntry = await service.getEntryById(customEntry.id);
+    expect(restoredEntry?.term).toBe('Flughafen');
+    expect(restoredEntry?.tags).toEqual(['出行']);
+    expect(restoredEntry?.reviewState.reps).toBe(1);
+    expect((await service.getSettings('de')).dailyNewLimit).toBe(15);
+    expect((await service.getAiConfig()).apiKey).toBe('keep-my-local-key');
+  });
 });
