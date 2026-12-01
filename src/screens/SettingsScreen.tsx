@@ -11,7 +11,15 @@ import {
 } from 'react-native';
 import { DEFAULT_GEMINI_MODEL, DEFAULT_OPENAI_BASE_URL, DEFAULT_OPENAI_MODEL } from '../ai/aiClient';
 import { EnlsService, toLocalDayKey } from '../domain/enlsService';
-import { AiProviderType, LanguageTrack, TrackSettings } from '../domain/types';
+import {
+  AiProviderType,
+  AudioCacheStats,
+  LanguageTrack,
+  SystemVoiceOption,
+  TrackSettings,
+  VoiceProfile,
+  VoiceSourceMode,
+} from '../domain/types';
 import { shareBackupJsonFile } from '../storage/documentExport';
 import { COLORS } from '../theme/colors';
 
@@ -35,16 +43,29 @@ export function SettingsScreen({
   const [aiBaseUrl, setAiBaseUrl] = useState(DEFAULT_OPENAI_BASE_URL);
   const [aiModel, setAiModel] = useState(DEFAULT_GEMINI_MODEL);
   const [aiApiKey, setAiApiKey] = useState('');
+  const [voiceTrackTab, setVoiceTrackTab] = useState<LanguageTrack>('de');
+  const [deVoice, setDeVoice] = useState<VoiceProfile | null>(null);
+  const [enVoice, setEnVoice] = useState<VoiceProfile | null>(null);
+  const [systemVoices, setSystemVoices] = useState<Record<LanguageTrack, SystemVoiceOption[]>>({
+    de: [],
+    en: [],
+  });
+  const [cacheStats, setCacheStats] = useState<AudioCacheStats>({ fileCount: 0, totalBytes: 0 });
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const loadSettings = useCallback(async () => {
     setLoading(true);
     try {
       await service.initialize();
-      const [de, en, ai] = await Promise.all([
+      const [de, en, ai, deVp, enVp, deSysVoices, enSysVoices, audioStats] = await Promise.all([
         service.getSettings('de'),
         service.getSettings('en'),
         service.getAiConfig(),
+        service.getVoiceProfile('de'),
+        service.getVoiceProfile('en'),
+        service.listSystemVoices('de'),
+        service.listSystemVoices('en'),
+        service.getAudioCacheStats(),
       ]);
       setDeLimitInput(String(de.dailyNewLimit));
       setEnLimitInput(String(en.dailyNewLimit));
@@ -54,6 +75,10 @@ export function SettingsScreen({
       setAiBaseUrl(ai.baseUrl);
       setAiModel(ai.model);
       setAiApiKey(ai.apiKey);
+      setDeVoice(deVp);
+      setEnVoice(enVp);
+      setSystemVoices({ de: deSysVoices, en: enSysVoices });
+      setCacheStats(audioStats);
     } finally {
       setLoading(false);
     }
@@ -82,8 +107,17 @@ export function SettingsScreen({
     }
   };
 
+  const activeVoice = voiceTrackTab === 'de' ? deVoice : enVoice;
+  const patchActiveVoice = (patch: Partial<VoiceProfile>) => {
+    if (voiceTrackTab === 'de') {
+      setDeVoice((prev) => (prev ? { ...prev, ...patch } : prev));
+    } else {
+      setEnVoice((prev) => (prev ? { ...prev, ...patch } : prev));
+    }
+  };
+
   const handleSave = async () => {
-    const [deSaved, enSaved] = await Promise.all([
+    const tasks: Promise<unknown>[] = [
       saveTrack('de', deLimitInput, deAutoTts),
       saveTrack('en', enLimitInput, enAutoTts),
       service.updateAiConfig({
@@ -92,10 +126,19 @@ export function SettingsScreen({
         model: aiModel,
         apiKey: aiApiKey,
       }),
-    ]);
+    ];
+    if (deVoice) tasks.push(service.updateVoiceProfile(deVoice));
+    if (enVoice) tasks.push(service.updateVoiceProfile(enVoice));
+    const [deSaved, enSaved] = (await Promise.all(tasks)) as [TrackSettings, TrackSettings];
     setDeLimitInput(String(deSaved.dailyNewLimit));
     setEnLimitInput(String(enSaved.dailyNewLimit));
-    setStatusMessage('设置已保存，每日新词上限、朗读偏好与 AI 配置已立即生效。');
+    setStatusMessage('设置已保存，每日新词上限、语音配置与 AI 配置已立即生效。');
+  };
+
+  const handleClearAudioCache = async () => {
+    await service.clearAudioCache();
+    setCacheStats(await service.getAudioCacheStats());
+    setStatusMessage('本地音频缓存已清空。');
   };
 
   const handleExportBackup = async () => {
@@ -236,6 +279,200 @@ export function SettingsScreen({
               placeholder="留空表示不启用 AI"
             />
           </View>
+
+          {activeVoice ? (
+            <View style={styles.card}>
+              <Text style={styles.sectionTitle}>语音配置（Voice Profile）</Text>
+              <View style={styles.providerRow}>
+                {(['de', 'en'] as const).map((tr) => {
+                  const selected = voiceTrackTab === tr;
+                  return (
+                    <Pressable
+                      key={tr}
+                      testID={`settings-voice-track-${tr}`}
+                      style={[styles.providerChip, selected && styles.providerChipActive]}
+                      onPress={() => setVoiceTrackTab(tr)}
+                    >
+                      <Text
+                        style={[
+                          styles.providerChipText,
+                          selected && styles.providerChipTextActive,
+                        ]}
+                      >
+                        {tr === 'de' ? '德语语音' : '英语语音'}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <Text style={styles.fieldLabel}>音源模式（异常或断网自动回退系统 TTS）</Text>
+              <View style={styles.providerRow}>
+                {(
+                  [
+                    { label: '系统离线', value: 'system' },
+                    { label: '自定义 TTS', value: 'custom-tts' },
+                    { label: '音频包 URL', value: 'audio-pack' },
+                  ] as Array<{ label: string; value: VoiceSourceMode }>
+                ).map((opt) => {
+                  const selected = activeVoice.mode === opt.value;
+                  return (
+                    <Pressable
+                      key={opt.value}
+                      testID={`settings-voice-mode-${opt.value}`}
+                      style={[styles.providerChip, selected && styles.providerChipActive]}
+                      onPress={() => patchActiveVoice({ mode: opt.value })}
+                    >
+                      <Text
+                        style={[
+                          styles.providerChipText,
+                          selected && styles.providerChipTextActive,
+                        ]}
+                      >
+                        {opt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              <Text style={styles.fieldLabel}>默认语速</Text>
+              <View style={styles.providerRow}>
+                {[0.75, 0.9, 1.0, 1.15].map((rate) => {
+                  const selected = Math.abs(activeVoice.speechRate - rate) < 0.01;
+                  return (
+                    <Pressable
+                      key={rate}
+                      testID={`settings-voice-rate-${rate}`}
+                      style={[styles.providerChip, selected && styles.providerChipActive]}
+                      onPress={() => patchActiveVoice({ speechRate: rate })}
+                    >
+                      <Text
+                        style={[
+                          styles.providerChipText,
+                          selected && styles.providerChipTextActive,
+                        ]}
+                      >
+                        {rate}x
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              {systemVoices[voiceTrackTab].length > 0 ? (
+                <>
+                  <Text style={styles.fieldLabel}>系统离线音色</Text>
+                  <View style={styles.voiceListWrap}>
+                    <Pressable
+                      style={[
+                        styles.voiceOptionChip,
+                        !activeVoice.systemVoiceId && styles.providerChipActive,
+                      ]}
+                      onPress={() => patchActiveVoice({ systemVoiceId: '' })}
+                    >
+                      <Text
+                        style={[
+                          styles.providerChipText,
+                          !activeVoice.systemVoiceId && styles.providerChipTextActive,
+                        ]}
+                      >
+                        系统默认
+                      </Text>
+                    </Pressable>
+                    {systemVoices[voiceTrackTab].slice(0, 6).map((v) => {
+                      const selected = activeVoice.systemVoiceId === v.identifier;
+                      return (
+                        <Pressable
+                          key={v.identifier}
+                          style={[styles.voiceOptionChip, selected && styles.providerChipActive]}
+                          onPress={() => patchActiveVoice({ systemVoiceId: v.identifier })}
+                        >
+                          <Text
+                            style={[
+                              styles.providerChipText,
+                              selected && styles.providerChipTextActive,
+                            ]}
+                          >
+                            {v.name}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </>
+              ) : null}
+
+              {activeVoice.mode === 'custom-tts' ? (
+                <>
+                  <Text style={styles.fieldLabel}>OpenAI 兼容 TTS Base URL</Text>
+                  <TextInput
+                    testID="settings-voice-baseurl-input"
+                    style={styles.textInput}
+                    value={activeVoice.customBaseUrl}
+                    onChangeText={(v) => patchActiveVoice({ customBaseUrl: v })}
+                    autoCapitalize="none"
+                  />
+                  <Text style={styles.fieldLabel}>Model & Voice</Text>
+                  <View style={styles.providerRow}>
+                    <TextInput
+                      testID="settings-voice-model-input"
+                      style={[styles.textInput, { flex: 1 }]}
+                      value={activeVoice.customModel}
+                      onChangeText={(v) => patchActiveVoice({ customModel: v })}
+                      placeholder="tts-1"
+                      autoCapitalize="none"
+                    />
+                    <TextInput
+                      testID="settings-voice-name-input"
+                      style={[styles.textInput, { flex: 1 }]}
+                      value={activeVoice.customVoice}
+                      onChangeText={(v) => patchActiveVoice({ customVoice: v })}
+                      placeholder="alloy"
+                      autoCapitalize="none"
+                    />
+                  </View>
+                  <Text style={styles.fieldLabel}>TTS API Key（仅存本机安全存储）</Text>
+                  <TextInput
+                    testID="settings-voice-key-input"
+                    style={styles.textInput}
+                    value={activeVoice.customApiKey}
+                    onChangeText={(v) => patchActiveVoice({ customApiKey: v })}
+                    secureTextEntry
+                    autoCapitalize="none"
+                    placeholder="自托管免鉴权可留空"
+                  />
+                </>
+              ) : null}
+
+              {activeVoice.mode === 'audio-pack' ? (
+                <>
+                  <Text style={styles.fieldLabel}>开源音频包基础 URL</Text>
+                  <TextInput
+                    testID="settings-voice-pack-url-input"
+                    style={styles.textInput}
+                    value={activeVoice.audioPackBaseUrl}
+                    onChangeText={(v) => patchActiveVoice({ audioPackBaseUrl: v })}
+                    autoCapitalize="none"
+                    placeholder="https://example.com/enls-audio"
+                  />
+                </>
+              ) : null}
+
+              <View style={styles.cacheRow}>
+                <Text style={styles.aiHint}>
+                  本地音频缓存：{cacheStats.fileCount} 个文件（
+                  {Math.round(cacheStats.totalBytes / 1024)} KB）
+                </Text>
+                <Pressable
+                  testID="settings-clear-audio-cache-button"
+                  onPress={() => void handleClearAudioCache()}
+                >
+                  <Text style={styles.clearCacheText}>清理缓存</Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : null}
 
           {statusMessage ? (
             <Text testID="settings-status-message" style={styles.statusText}>
@@ -380,6 +617,31 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: COLORS.textPrimary,
     backgroundColor: COLORS.background,
+  },
+  voiceListWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginBottom: 8,
+  },
+  voiceOptionChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    backgroundColor: COLORS.background,
+  },
+  cacheRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 12,
+  },
+  clearCacheText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: COLORS.danger,
   },
   statusText: {
     fontSize: 13,

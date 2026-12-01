@@ -9,9 +9,11 @@ import { applySchema } from '../storage/schema';
 import { applyReviewRating, previewRatings, RatingPreview } from './fsrsScheduler';
 import { parseImportPayload } from './importer';
 import {
+  AudioCachePort,
   ClockPort,
   DatabasePort,
   HttpFetchPort,
+  InMemoryAudioCache,
   InMemorySecretStorage,
   noopTts,
   SecretStoragePort,
@@ -24,6 +26,7 @@ import {
   AiAutocompleteResult,
   AiConfig,
   AiProviderType,
+  AudioCacheStats,
   BackupSnapshot,
   DailyBarBucket,
   DeArticle,
@@ -42,8 +45,11 @@ import {
   ReviewState,
   StudyStats,
   SubmitReviewResult,
+  SystemVoiceOption,
   TrackDashboardSummary,
   TrackSettings,
+  VoiceProfile,
+  VoiceSourceMode,
 } from './types';
 
 interface DeckRow {
@@ -140,6 +146,29 @@ function mapEntryRow(row: EntryRow, tags: string[]): Entry {
   };
 }
 
+function hashAudioCacheKey(input: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `aud_${(hash >>> 0).toString(16)}`;
+}
+
+function defaultVoiceProfile(track: LanguageTrack): VoiceProfile {
+  return {
+    languageTrack: track,
+    mode: 'system',
+    systemVoiceId: '',
+    speechRate: 1.0,
+    customBaseUrl: DEFAULT_OPENAI_BASE_URL,
+    customModel: 'tts-1',
+    customVoice: 'alloy',
+    customApiKey: '',
+    audioPackBaseUrl: '',
+  };
+}
+
 export class EnlsService {
   private initialized = false;
   private readonly aiClient: ByokAiClient;
@@ -149,7 +178,8 @@ export class EnlsService {
     private readonly clock: ClockPort = systemClock,
     private readonly tts: TtsPort = noopTts,
     private readonly secrets: SecretStoragePort = new InMemorySecretStorage(),
-    httpFetch: HttpFetchPort = systemFetch
+    private readonly httpFetch: HttpFetchPort = systemFetch,
+    private readonly audioCache: AudioCachePort = new InMemoryAudioCache()
   ) {
     this.aiClient = new ByokAiClient(httpFetch);
   }
@@ -275,18 +305,200 @@ export class EnlsService {
     };
   }
 
+  async listSystemVoices(track: LanguageTrack): Promise<SystemVoiceOption[]> {
+    if (!this.tts.listVoices) {
+      return [];
+    }
+    return this.tts.listVoices(track);
+  }
+
+  async getVoiceProfile(track: LanguageTrack): Promise<VoiceProfile> {
+    const [row, apiKey] = await Promise.all([
+      this.db.getFirst<{ value: string }>(`SELECT value FROM meta WHERE key = ?`, [
+        `voice_profile_${track}`,
+      ]),
+      this.secrets.getSecret(`enls_tts_api_key_${track}`),
+    ]);
+
+    const defaults = defaultVoiceProfile(track);
+    if (!row) {
+      return { ...defaults, customApiKey: apiKey ?? '' };
+    }
+
+    try {
+      const parsed = JSON.parse(row.value) as Partial<VoiceProfile>;
+      const mode: VoiceSourceMode =
+        parsed.mode === 'custom-tts' || parsed.mode === 'audio-pack' ? parsed.mode : 'system';
+      const rate =
+        typeof parsed.speechRate === 'number' && parsed.speechRate >= 0.5 && parsed.speechRate <= 1.5
+          ? parsed.speechRate
+          : 1.0;
+
+      return {
+        languageTrack: track,
+        mode,
+        systemVoiceId: typeof parsed.systemVoiceId === 'string' ? parsed.systemVoiceId : '',
+        speechRate: rate,
+        customBaseUrl:
+          typeof parsed.customBaseUrl === 'string' && parsed.customBaseUrl.trim()
+            ? parsed.customBaseUrl
+            : defaults.customBaseUrl,
+        customModel:
+          typeof parsed.customModel === 'string' && parsed.customModel.trim()
+            ? parsed.customModel
+            : defaults.customModel,
+        customVoice:
+          typeof parsed.customVoice === 'string' && parsed.customVoice.trim()
+            ? parsed.customVoice
+            : defaults.customVoice,
+        customApiKey: apiKey ?? '',
+        audioPackBaseUrl:
+          typeof parsed.audioPackBaseUrl === 'string' ? parsed.audioPackBaseUrl : '',
+      };
+    } catch {
+      return { ...defaults, customApiKey: apiKey ?? '' };
+    }
+  }
+
+  async updateVoiceProfile(profile: VoiceProfile): Promise<VoiceProfile> {
+    const track = profile.languageTrack;
+    const rate = Math.min(1.5, Math.max(0.5, Number(profile.speechRate) || 1.0));
+    const cleanNonSecret = {
+      mode: profile.mode,
+      systemVoiceId: profile.systemVoiceId.trim(),
+      speechRate: rate,
+      customBaseUrl: profile.customBaseUrl.trim() || DEFAULT_OPENAI_BASE_URL,
+      customModel: profile.customModel.trim() || 'tts-1',
+      customVoice: profile.customVoice.trim() || 'alloy',
+      audioPackBaseUrl: profile.audioPackBaseUrl.trim(),
+    };
+
+    await this.db.run(
+      `INSERT INTO meta (key, value) VALUES (?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      [`voice_profile_${track}`, JSON.stringify(cleanNonSecret)]
+    );
+
+    const cleanKey = profile.customApiKey.trim();
+    if (cleanKey) {
+      await this.secrets.setSecret(`enls_tts_api_key_${track}`, cleanKey);
+    } else {
+      await this.secrets.deleteSecret(`enls_tts_api_key_${track}`);
+    }
+
+    return {
+      languageTrack: track,
+      ...cleanNonSecret,
+      customApiKey: cleanKey,
+    };
+  }
+
+  async getAudioCacheStats(): Promise<AudioCacheStats> {
+    return this.audioCache.getCacheStats();
+  }
+
+  async clearAudioCache(): Promise<void> {
+    await this.audioCache.clearCache();
+  }
+
   async speakEntryTerm(
-    entry: Pick<Entry, 'term' | 'deArticle' | 'languageTrack'>
+    entry: Pick<Entry, 'term' | 'deArticle' | 'languageTrack'>,
+    options?: { slow?: boolean }
   ): Promise<TtsSpeakResult> {
     const spoken =
       entry.languageTrack === 'de' && entry.deArticle
         ? `${entry.deArticle} ${entry.term}`
         : entry.term;
-    return this.tts.speak(spoken, entry.languageTrack);
+    return this.speakText(spoken, entry.languageTrack, options);
   }
 
-  async speakText(text: string, track: LanguageTrack): Promise<TtsSpeakResult> {
-    return this.tts.speak(text, track);
+  async speakText(
+    text: string,
+    track: LanguageTrack,
+    options?: { slow?: boolean }
+  ): Promise<TtsSpeakResult> {
+    const cleanText = text.trim();
+    if (!cleanText) {
+      return { ok: false, message: '没有可朗读的文本' };
+    }
+
+    const profile = await this.getVoiceProfile(track);
+    const rate = options?.slow ? 0.75 : profile.speechRate;
+
+    if (profile.mode === 'custom-tts' || profile.mode === 'audio-pack') {
+      const playedCustom = await this.tryPlayExternalVoice(profile, cleanText, rate);
+      if (playedCustom) {
+        return { ok: true };
+      }
+    }
+
+    return this.tts.speak(cleanText, track, {
+      voiceId: profile.systemVoiceId || undefined,
+      rate,
+    });
+  }
+
+  private async tryPlayExternalVoice(
+    profile: VoiceProfile,
+    text: string,
+    rate: number
+  ): Promise<boolean> {
+    const cacheIdentity =
+      profile.mode === 'custom-tts'
+        ? `${profile.languageTrack}|tts|${profile.customBaseUrl}|${profile.customModel}|${profile.customVoice}|${text}`
+        : `${profile.languageTrack}|pack|${profile.audioPackBaseUrl}|${text}`;
+    const cacheKey = hashAudioCacheKey(cacheIdentity);
+
+    try {
+      const cachedUri = await this.audioCache.getCachedUri(cacheKey);
+      if (cachedUri) {
+        await this.audioCache.playAudioUri(cachedUri, rate);
+        return true;
+      }
+
+      let response: Awaited<ReturnType<HttpFetchPort>> | null = null;
+      if (profile.mode === 'custom-tts') {
+        const base = profile.customBaseUrl.trim().replace(/\/+$/, '');
+        if (!base) return false;
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (profile.customApiKey.trim()) {
+          headers.Authorization = `Bearer ${profile.customApiKey.trim()}`;
+        }
+        response = await this.httpFetch(`${base}/audio/speech`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            model: profile.customModel || 'tts-1',
+            input: text,
+            voice: profile.customVoice || 'alloy',
+            response_format: 'mp3',
+          }),
+        });
+      } else if (profile.mode === 'audio-pack') {
+        const base = profile.audioPackBaseUrl.trim().replace(/\/+$/, '');
+        if (!base) return false;
+        response = await this.httpFetch(
+          `${base}/${profile.languageTrack}/${encodeURIComponent(text)}.mp3`,
+          { method: 'GET' }
+        );
+      }
+
+      if (!response || !response.ok || !response.arrayBuffer) {
+        return false;
+      }
+
+      const buffer = await response.arrayBuffer();
+      const bytes = new Uint8Array(buffer);
+      if (bytes.byteLength === 0) {
+        return false;
+      }
+
+      const uri = await this.audioCache.saveAudioBytes(cacheKey, bytes);
+      await this.audioCache.playAudioUri(uri, rate);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async getAiConfig(): Promise<AiConfig> {

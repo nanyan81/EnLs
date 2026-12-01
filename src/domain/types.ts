@@ -173,3 +173,28 @@ export interface StudyStats {
   last7Days: DailyBarBucket[];
   last30Days: HeatmapDayBucket[];
 }
+
+export type VoiceSourceMode = 'system' | 'custom-tts' | 'audio-pack';
+
+export interface SystemVoiceOption {
+  identifier: string;
+  name: string;
+  language: string;
+}
+
+export interface VoiceProfile {
+  languageTrack: LanguageTrack;
+  mode: VoiceSourceMode;
+  systemVoiceId: string;
+  speechRate: number;
+  customBaseUrl: string;
+  customModel: string;
+  customVoice: string;
+  customApiKey: string;
+  audioPackBaseUrl: string;
+}
+
+export interface AudioCacheStats {
+  fileCount: number;
+  totalBytes: number;
+}

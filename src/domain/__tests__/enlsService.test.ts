@@ -139,7 +139,10 @@ describe('EnlsService (Tickets 1 & 2: initialization, queue, FSRS scheduling)', 
 
     const deNoun = queue.entries[0];
     await ttsService.speakEntryTerm(deNoun);
-    expect(speakMock).toHaveBeenCalledWith(`${deNoun.deArticle} ${deNoun.term}`, 'de');
+    expect(speakMock).toHaveBeenCalledWith(`${deNoun.deArticle} ${deNoun.term}`, 'de', {
+      voiceId: undefined,
+      rate: 1,
+    });
 
     speakMock.mockResolvedValueOnce({ ok: false, message: '缺少德语语音包' } as never);
     const failRes = await ttsService.speakEntryTerm(deNoun);

@@ -1,4 +1,4 @@
-import { LanguageTrack } from './types';
+import { AudioCacheStats, LanguageTrack, SystemVoiceOption } from './types';
 
 export type SqlBindValue = string | number | null;
 
@@ -23,15 +23,60 @@ export interface TtsSpeakResult {
   message?: string;
 }
 
+export interface TtsSpeakOptions {
+  voiceId?: string;
+  rate?: number;
+}
+
 export interface TtsPort {
-  speak(text: string, track: LanguageTrack): Promise<TtsSpeakResult>;
+  speak(text: string, track: LanguageTrack, options?: TtsSpeakOptions): Promise<TtsSpeakResult>;
   stop(): Promise<void>;
+  listVoices?(track: LanguageTrack): Promise<SystemVoiceOption[]>;
 }
 
 export const noopTts: TtsPort = {
   speak: async () => ({ ok: true }),
   stop: async () => {},
+  listVoices: async () => [],
 };
+
+export interface AudioCachePort {
+  getCachedUri(cacheKey: string): Promise<string | null>;
+  saveAudioBytes(cacheKey: string, bytes: Uint8Array): Promise<string>;
+  playAudioUri(uri: string, rate: number): Promise<void>;
+  getCacheStats(): Promise<AudioCacheStats>;
+  clearCache(): Promise<void>;
+}
+
+export class InMemoryAudioCache implements AudioCachePort {
+  private readonly files = new Map<string, Uint8Array>();
+  public readonly played: Array<{ uri: string; rate: number }> = [];
+
+  async getCachedUri(cacheKey: string): Promise<string | null> {
+    return this.files.has(cacheKey) ? `memory://${cacheKey}.mp3` : null;
+  }
+
+  async saveAudioBytes(cacheKey: string, bytes: Uint8Array): Promise<string> {
+    this.files.set(cacheKey, bytes);
+    return `memory://${cacheKey}.mp3`;
+  }
+
+  async playAudioUri(uri: string, rate: number): Promise<void> {
+    this.played.push({ uri, rate });
+  }
+
+  async getCacheStats(): Promise<AudioCacheStats> {
+    let totalBytes = 0;
+    for (const buf of this.files.values()) {
+      totalBytes += buf.byteLength;
+    }
+    return { fileCount: this.files.size, totalBytes };
+  }
+
+  async clearCache(): Promise<void> {
+    this.files.clear();
+  }
+}
 
 export interface SecretStoragePort {
   getSecret(key: string): Promise<string | null>;
@@ -59,14 +104,15 @@ export interface HttpResponseLike {
   ok: boolean;
   status: number;
   text(): Promise<string>;
+  arrayBuffer?(): Promise<ArrayBuffer>;
 }
 
 export type HttpFetchPort = (
   url: string,
   init: {
     method: string;
-    headers: Record<string, string>;
-    body: string;
+    headers?: Record<string, string>;
+    body?: string;
     signal?: AbortSignal;
   }
 ) => Promise<HttpResponseLike>;

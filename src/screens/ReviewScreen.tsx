@@ -97,11 +97,14 @@ export function ReviewScreen({
     return service.getRatingPreviews(currentEntry);
   }, [currentEntry, revealed, service]);
 
-  const handleSpeakTerm = useCallback(async () => {
-    if (!currentEntry) return;
-    const res = await service.speakEntryTerm(currentEntry);
-    setTtsWarning(res.ok ? null : (res.message ?? '语音朗读不可用'));
-  }, [currentEntry, service]);
+  const handleSpeakTerm = useCallback(
+    async (slow = false) => {
+      if (!currentEntry) return;
+      const res = await service.speakEntryTerm(currentEntry, { slow });
+      setTtsWarning(res.ok ? null : (res.message ?? '语音朗读不可用'));
+    },
+    [currentEntry, service]
+  );
 
   const handleSpeakExample = useCallback(async () => {
     if (!currentEntry?.exampleSentence) return;
@@ -422,13 +425,22 @@ export function ReviewScreen({
               </>
             )}
 
-            <Pressable
-              testID="tts-speak-term-button"
-              style={({ pressed }) => [styles.ttsChip, pressed && styles.pressed]}
-              onPress={() => void handleSpeakTerm()}
-            >
-              <Text style={styles.ttsChipText}>🔊 朗读词条</Text>
-            </Pressable>
+            <View style={styles.ttsButtonRow}>
+              <Pressable
+                testID="tts-speak-term-button"
+                style={({ pressed }) => [styles.ttsChip, pressed && styles.pressed]}
+                onPress={() => void handleSpeakTerm(false)}
+              >
+                <Text style={styles.ttsChipText}>🔊 朗读词条</Text>
+              </Pressable>
+              <Pressable
+                testID="tts-speak-slow-button"
+                style={({ pressed }) => [styles.ttsChip, pressed && styles.pressed]}
+                onPress={() => void handleSpeakTerm(true)}
+              >
+                <Text style={styles.ttsChipText}>🐢 0.75x 慢速</Text>
+              </Pressable>
+            </View>
 
             {ttsWarning ? (
               <Text testID="tts-warning-banner" style={styles.ttsWarningText}>
@@ -803,8 +815,12 @@ const styles = StyleSheet.create({
     fontSize: 16,
     paddingHorizontal: 4,
   },
-  ttsChip: {
+  ttsButtonRow: {
+    flexDirection: 'row',
+    gap: 10,
     marginTop: 14,
+  },
+  ttsChip: {
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 16,

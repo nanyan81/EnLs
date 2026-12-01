@@ -125,11 +125,18 @@ describe('ReviewScreen', () => {
     });
 
     await fireEvent.press(getByTestId('tts-speak-term-button'));
-    expect(speakMock).toHaveBeenCalledWith('der Apfel', 'de');
+    expect(speakMock).toHaveBeenCalledWith('der Apfel', 'de', {
+      voiceId: undefined,
+      rate: 1,
+    });
 
-    await fireEvent.press(getByTestId('tts-speak-term-button'));
+    await fireEvent.press(getByTestId('tts-speak-slow-button'));
     await waitFor(() => {
       expect(getByTestId('tts-warning-banner').props.children).toBe('未检测到德语语音包');
+    });
+    expect(speakMock).toHaveBeenLastCalledWith('der Apfel', 'de', {
+      voiceId: undefined,
+      rate: 0.75,
     });
   });
 
