@@ -17,6 +17,7 @@ export interface HomeScreenProps {
   initialTrack?: LanguageTrack;
   onStartReview?: (track: LanguageTrack, deckId?: string) => void;
   onQuickAdd?: (track: LanguageTrack) => void;
+  onOpenSettings?: () => void;
 }
 
 const TRACK_LABELS: Record<LanguageTrack, string> = {
@@ -29,6 +30,7 @@ export function HomeScreen({
   initialTrack = 'de',
   onStartReview,
   onQuickAdd,
+  onOpenSettings,
 }: HomeScreenProps) {
   const [activeTrack, setActiveTrack] = useState<LanguageTrack>(initialTrack);
   const [summary, setSummary] = useState<TrackDashboardSummary | null>(null);
@@ -98,7 +100,18 @@ export function HomeScreen({
   return (
     <View style={styles.container}>
       <View style={styles.header}>
-        <Text style={styles.appTitle}>EnLS</Text>
+        <View style={styles.titleRow}>
+          <Text style={styles.appTitle}>EnLS</Text>
+          {onOpenSettings ? (
+            <Pressable
+              testID="open-settings-button"
+              style={styles.settingsBtn}
+              onPress={onOpenSettings}
+            >
+              <Text style={styles.settingsBtnText}>设置</Text>
+            </Pressable>
+          ) : null}
+        </View>
         <View style={styles.trackSwitcher} accessibilityRole="tablist">
           {(['de', 'en'] as const).map((track) => {
             const selected = activeTrack === track;
@@ -208,7 +221,23 @@ const styles = StyleSheet.create({
     fontSize: 22,
     fontWeight: '700',
     color: COLORS.textPrimary,
+  },
+  titleRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
     marginBottom: 12,
+  },
+  settingsBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: COLORS.surfaceMuted,
+  },
+  settingsBtnText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: COLORS.textPrimary,
   },
   trackSwitcher: {
     flexDirection: 'row',

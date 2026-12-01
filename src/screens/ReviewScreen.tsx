@@ -43,6 +43,8 @@ export function ReviewScreen({
   const [selectedArticle, setSelectedArticle] = useState<DeArticle | null>(null);
   const [spellingInput, setSpellingInput] = useState('');
   const [spellingResult, setSpellingResult] = useState<SpellingEvaluation | null>(null);
+  const [autoPlayTts, setAutoPlayTts] = useState(false);
+  const [ttsWarning, setTtsWarning] = useState<string | null>(null);
   const [completedCount, setCompletedCount] = useState(0);
   const [submitting, setSubmitting] = useState(false);
 
@@ -50,10 +52,15 @@ export function ReviewScreen({
     setLoading(true);
     try {
       await service.initialize();
-      const result = await service.buildReviewQueue(languageTrack, deckId);
+      const [result, settings] = await Promise.all([
+        service.buildReviewQueue(languageTrack, deckId),
+        service.getSettings(languageTrack),
+      ]);
       setQueue(result.entries);
+      setAutoPlayTts(settings.autoPlayTts);
       setRevealed(false);
       setSelectedArticle(null);
+      setTtsWarning(null);
       setCompletedCount(0);
     } finally {
       setLoading(false);
@@ -75,6 +82,24 @@ export function ReviewScreen({
     }
     return service.getRatingPreviews(currentEntry);
   }, [currentEntry, revealed, service]);
+
+  const handleSpeakTerm = useCallback(async () => {
+    if (!currentEntry) return;
+    const res = await service.speakEntryTerm(currentEntry);
+    setTtsWarning(res.ok ? null : (res.message ?? '语音朗读不可用'));
+  }, [currentEntry, service]);
+
+  const handleSpeakExample = useCallback(async () => {
+    if (!currentEntry?.exampleSentence) return;
+    const res = await service.speakText(currentEntry.exampleSentence, currentEntry.languageTrack);
+    setTtsWarning(res.ok ? null : (res.message ?? '语音朗读不可用'));
+  }, [currentEntry, service]);
+
+  useEffect(() => {
+    if (revealed && autoPlayTts && currentEntry) {
+      void handleSpeakTerm();
+    }
+  }, [revealed, autoPlayTts, currentEntry, handleSpeakTerm]);
 
   const handleSelectArticle = (article: DeArticle) => {
     if (revealed || !currentEntry) {
@@ -137,6 +162,7 @@ export function ReviewScreen({
       setSelectedArticle(null);
       setSpellingInput('');
       setSpellingResult(null);
+      setTtsWarning(null);
     } finally {
       setSubmitting(false);
     }
@@ -266,6 +292,20 @@ export function ReviewScreen({
                 )}
               </>
             )}
+
+            <Pressable
+              testID="tts-speak-term-button"
+              style={({ pressed }) => [styles.ttsChip, pressed && styles.pressed]}
+              onPress={() => void handleSpeakTerm()}
+            >
+              <Text style={styles.ttsChipText}>🔊 朗读词条</Text>
+            </Pressable>
+
+            {ttsWarning ? (
+              <Text testID="tts-warning-banner" style={styles.ttsWarningText}>
+                {ttsWarning}
+              </Text>
+            ) : null}
           </View>
 
           {revealed && (
@@ -334,7 +374,17 @@ export function ReviewScreen({
 
               {currentEntry.exampleSentence ? (
                 <View style={styles.exampleBox}>
-                  <Text style={styles.exampleSentence}>{currentEntry.exampleSentence}</Text>
+                  <View style={styles.exampleHeader}>
+                    <Text style={[styles.exampleSentence, { flex: 1 }]}>
+                      {currentEntry.exampleSentence}
+                    </Text>
+                    <Pressable
+                      testID="tts-speak-example-button"
+                      onPress={() => void handleSpeakExample()}
+                    >
+                      <Text style={styles.ttsExampleText}>🔊</Text>
+                    </Pressable>
+                  </View>
                   {currentEntry.exampleTranslation ? (
                     <Text style={styles.exampleTranslation}>
                       {currentEntry.exampleTranslation}
@@ -553,6 +603,35 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     padding: 12,
     marginTop: 10,
+  },
+  exampleHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  ttsExampleText: {
+    fontSize: 16,
+    paddingHorizontal: 4,
+  },
+  ttsChip: {
+    marginTop: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 16,
+    backgroundColor: COLORS.surfaceMuted,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  ttsChipText: {
+    fontSize: 13,
+    color: COLORS.primary,
+    fontWeight: '600',
+  },
+  ttsWarningText: {
+    marginTop: 8,
+    fontSize: 12,
+    color: COLORS.warning,
+    textAlign: 'center',
   },
   exampleSentence: {
     fontSize: 15,

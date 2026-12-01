@@ -1,7 +1,7 @@
 import { STARTER_DECKS } from '../data/starterPacks';
 import { applySchema } from '../storage/schema';
 import { applyReviewRating, previewRatings, RatingPreview } from './fsrsScheduler';
-import { ClockPort, DatabasePort, systemClock } from './ports';
+import { ClockPort, DatabasePort, noopTts, systemClock, TtsPort, TtsSpeakResult } from './ports';
 import {
   DeArticle,
   Deck,
@@ -115,7 +115,8 @@ export class EnlsService {
 
   constructor(
     private readonly db: DatabasePort,
-    private readonly clock: ClockPort = systemClock
+    private readonly clock: ClockPort = systemClock,
+    private readonly tts: TtsPort = noopTts
   ) {}
 
   async initialize(): Promise<void> {
@@ -209,6 +210,48 @@ export class EnlsService {
       dailyNewLimit: row.daily_new_limit,
       autoPlayTts: row.auto_play_tts === 1,
     };
+  }
+
+  async updateSettings(
+    track: LanguageTrack,
+    patch: { dailyNewLimit?: number; autoPlayTts?: boolean }
+  ): Promise<TrackSettings> {
+    const current = await this.getSettings(track);
+    const nextLimit =
+      patch.dailyNewLimit !== undefined
+        ? Math.max(0, Math.floor(patch.dailyNewLimit))
+        : current.dailyNewLimit;
+    const nextAutoPlay =
+      patch.autoPlayTts !== undefined ? patch.autoPlayTts : current.autoPlayTts;
+
+    await this.db.run(
+      `INSERT INTO track_settings (language_track, daily_new_limit, auto_play_tts)
+       VALUES (?, ?, ?)
+       ON CONFLICT(language_track) DO UPDATE SET
+         daily_new_limit = excluded.daily_new_limit,
+         auto_play_tts = excluded.auto_play_tts`,
+      [track, nextLimit, nextAutoPlay ? 1 : 0]
+    );
+
+    return {
+      languageTrack: track,
+      dailyNewLimit: nextLimit,
+      autoPlayTts: nextAutoPlay,
+    };
+  }
+
+  async speakEntryTerm(
+    entry: Pick<Entry, 'term' | 'deArticle' | 'languageTrack'>
+  ): Promise<TtsSpeakResult> {
+    const spoken =
+      entry.languageTrack === 'de' && entry.deArticle
+        ? `${entry.deArticle} ${entry.term}`
+        : entry.term;
+    return this.tts.speak(spoken, entry.languageTrack);
+  }
+
+  async speakText(text: string, track: LanguageTrack): Promise<TtsSpeakResult> {
+    return this.tts.speak(text, track);
   }
 
   async listDecks(track: LanguageTrack): Promise<Deck[]> {

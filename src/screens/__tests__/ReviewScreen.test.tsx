@@ -1,6 +1,7 @@
 import React from 'react';
 import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import { EnlsService } from '../../domain/enlsService';
+import { systemClock, TtsPort } from '../../domain/ports';
 import { NodeSqliteAdapter } from '../../test-utils/nodeSqliteAdapter';
 import { ReviewScreen } from '../ReviewScreen';
 
@@ -105,5 +106,30 @@ describe('ReviewScreen', () => {
       expect(queryByTestId('spelling-feedback-banner')).toBeNull();
     });
     expect(getByTestId('spelling-prompt-meaning').props.children).toBe('桌子');
+  });
+
+  it('speaks term via TTS and shows non-blocking warning when voice pack is missing', async () => {
+    const speakMock = jest
+      .fn()
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce({ ok: false, message: '未检测到德语语音包' });
+    const tts: TtsPort = { speak: speakMock, stop: async () => {} };
+    const ttsService = new EnlsService(db, systemClock, tts);
+
+    const { getByTestId } = await render(
+      <ReviewScreen service={ttsService} languageTrack="de" onFinish={jest.fn()} />
+    );
+
+    await waitFor(() => {
+      expect(getByTestId('tts-speak-term-button')).toBeTruthy();
+    });
+
+    await fireEvent.press(getByTestId('tts-speak-term-button'));
+    expect(speakMock).toHaveBeenCalledWith('der Apfel', 'de');
+
+    await fireEvent.press(getByTestId('tts-speak-term-button'));
+    await waitFor(() => {
+      expect(getByTestId('tts-warning-banner').props.children).toBe('未检测到德语语音包');
+    });
   });
 });

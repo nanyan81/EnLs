@@ -1,3 +1,5 @@
+import { LanguageTrack } from './types';
+
 export type SqlBindValue = string | number | null;
 
 export interface DatabasePort {
@@ -14,4 +16,19 @@ export interface ClockPort {
 
 export const systemClock: ClockPort = {
   now: () => new Date(),
+};
+
+export interface TtsSpeakResult {
+  ok: boolean;
+  message?: string;
+}
+
+export interface TtsPort {
+  speak(text: string, track: LanguageTrack): Promise<TtsSpeakResult>;
+  stop(): Promise<void>;
+}
+
+export const noopTts: TtsPort = {
+  speak: async () => ({ ok: true }),
+  stop: async () => {},
 };

@@ -1,5 +1,5 @@
 import { EnlsService } from '../enlsService';
-import { ClockPort } from '../ports';
+import { ClockPort, TtsPort } from '../ports';
 import { NodeSqliteAdapter } from '../../test-utils/nodeSqliteAdapter';
 
 function createMutableClock(iso: string): ClockPort & { advanceHours: (hours: number) => void } {
@@ -119,5 +119,31 @@ describe('EnlsService (Tickets 1 & 2: initialization, queue, FSRS scheduling)', 
     expect(nextDayQueue.entries.slice(0, nextDayQueue.dueCount).map((e) => e.id)).toEqual(
       expect.arrayContaining([first.id, second.id])
     );
+  });
+
+  it('updates daily new limit per Language Track and speaks via TtsPort with graceful fallback', async () => {
+    const speakMock = jest.fn(async () => ({ ok: true }));
+    const tts: TtsPort = { speak: speakMock, stop: async () => {} };
+    const ttsService = new EnlsService(db, clock, tts);
+    await ttsService.initialize();
+
+    await ttsService.updateSettings('de', { dailyNewLimit: 5, autoPlayTts: true });
+    const deSummary = await ttsService.getDashboardSummary('de');
+    const enSummary = await ttsService.getDashboardSummary('en');
+    expect(deSummary.dailyNewLimit).toBe(5);
+    expect(deSummary.newRemainingToday).toBe(5);
+    expect(enSummary.dailyNewLimit).toBe(20);
+
+    const queue = await ttsService.buildReviewQueue('de');
+    expect(queue.newCount).toBe(5);
+
+    const deNoun = queue.entries[0];
+    await ttsService.speakEntryTerm(deNoun);
+    expect(speakMock).toHaveBeenCalledWith(`${deNoun.deArticle} ${deNoun.term}`, 'de');
+
+    speakMock.mockResolvedValueOnce({ ok: false, message: '缺少德语语音包' } as never);
+    const failRes = await ttsService.speakEntryTerm(deNoun);
+    expect(failRes.ok).toBe(false);
+    expect(failRes.message).toBe('缺少德语语音包');
   });
 });
