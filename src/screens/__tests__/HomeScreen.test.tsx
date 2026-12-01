@@ -33,5 +33,8 @@ describe('HomeScreen', () => {
       expect(getByText('英语高频核心示例')).toBeTruthy();
     });
     expect(queryByText('德语 A1 核心示例')).toBeNull();
+    expect(getByTestId('swipeable-stats-card')).toBeTruthy();
+    expect(getByTestId('stats-bar-chart-page')).toBeTruthy();
+    expect(getByTestId('stats-heatmap-page')).toBeTruthy();
   });
 });

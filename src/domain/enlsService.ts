@@ -25,6 +25,7 @@ import {
   AiConfig,
   AiProviderType,
   BackupSnapshot,
+  DailyBarBucket,
   DeArticle,
   Deck,
   DeckSummary,
@@ -32,12 +33,14 @@ import {
   EntryDraftInput,
   EntryUpdateInput,
   FsrsState,
+  HeatmapDayBucket,
   ImportFormat,
   ImportReport,
   LanguageTrack,
   ReviewQueue,
   ReviewRating,
   ReviewState,
+  StudyStats,
   SubmitReviewResult,
   TrackDashboardSummary,
   TrackSettings,
@@ -995,6 +998,100 @@ export class EnlsService {
     };
 
     return JSON.stringify(snapshot, null, 2);
+  }
+
+  async getStudyStats(track: LanguageTrack): Promise<StudyStats> {
+    const now = this.clock.now();
+    const todayKey = toLocalDayKey(now);
+
+    const dayDate = (offsetDays: number): Date => {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - offsetDays);
+      return d;
+    };
+
+    const start30Key = toLocalDayKey(dayDate(29));
+
+    const [dayCountRows, allActiveDayRows, masteredRow] = await Promise.all([
+      this.db.getAll<{ local_day: string; count: number }>(
+        `SELECT local_day, COUNT(*) AS count
+         FROM review_logs
+         WHERE language_track = ? AND local_day >= ?
+         GROUP BY local_day`,
+        [track, start30Key]
+      ),
+      this.db.getAll<{ local_day: string }>(
+        `SELECT DISTINCT local_day
+         FROM review_logs
+         WHERE language_track = ?
+         ORDER BY local_day DESC`,
+        [track]
+      ),
+      this.db.getFirst<{ count: number }>(
+        `SELECT COUNT(*) AS count
+         FROM entries
+         WHERE language_track = ? AND fsrs_state = 'Review' AND scheduled_days >= 21`,
+        [track]
+      ),
+    ]);
+
+    const countsByDay = new Map(dayCountRows.map((r) => [r.local_day, r.count]));
+    const activeDaySet = new Set(allActiveDayRows.map((r) => r.local_day));
+
+    const reviewedToday = countsByDay.get(todayKey) ?? 0;
+
+    // Streak: consecutive days with >= 1 review ending today (or yesterday if today has 0 so far)
+    let streakDays = 0;
+    const startOffset = activeDaySet.has(todayKey) ? 0 : 1;
+    for (let offset = startOffset; offset < 3650; offset += 1) {
+      const key = toLocalDayKey(dayDate(offset));
+      if (activeDaySet.has(key)) {
+        streakDays += 1;
+      } else {
+        break;
+      }
+    }
+
+    const last7Days: DailyBarBucket[] = [];
+    for (let offset = 6; offset >= 0; offset -= 1) {
+      const d = dayDate(offset);
+      const key = toLocalDayKey(d);
+      const label =
+        offset === 0 ? '今' : `${d.getMonth() + 1}/${d.getDate()}`;
+      last7Days.push({
+        dayKey: key,
+        label,
+        count: countsByDay.get(key) ?? 0,
+      });
+    }
+
+    const toLevel = (count: number): 0 | 1 | 2 | 3 | 4 => {
+      if (count <= 0) return 0;
+      if (count <= 5) return 1;
+      if (count <= 15) return 2;
+      if (count <= 30) return 3;
+      return 4;
+    };
+
+    const last30Days: HeatmapDayBucket[] = [];
+    for (let offset = 29; offset >= 0; offset -= 1) {
+      const d = dayDate(offset);
+      const key = toLocalDayKey(d);
+      const count = countsByDay.get(key) ?? 0;
+      last30Days.push({
+        dayKey: key,
+        count,
+        level: toLevel(count),
+      });
+    }
+
+    return {
+      languageTrack: track,
+      reviewedToday,
+      streakDays,
+      masteredCount: masteredRow?.count ?? 0,
+      last7Days,
+      last30Days,
+    };
   }
 
   private async hydrateEntries(track: LanguageTrack, entryRows: EntryRow[]): Promise<Entry[]> {

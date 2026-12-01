@@ -8,8 +8,9 @@ import {
   Text,
   View,
 } from 'react-native';
+import { SwipeableStatsCard } from '../components/SwipeableStatsCard';
 import { EnlsService } from '../domain/enlsService';
-import { DeckSummary, LanguageTrack, TrackDashboardSummary } from '../domain/types';
+import { DeckSummary, LanguageTrack, StudyStats, TrackDashboardSummary } from '../domain/types';
 import { COLORS } from '../theme/colors';
 
 export interface HomeScreenProps {
@@ -38,6 +39,7 @@ export function HomeScreen({
 }: HomeScreenProps) {
   const [activeTrack, setActiveTrack] = useState<LanguageTrack>(initialTrack);
   const [summary, setSummary] = useState<TrackDashboardSummary | null>(null);
+  const [stats, setStats] = useState<StudyStats | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -47,8 +49,12 @@ export function HomeScreen({
       setError(null);
       try {
         await service.initialize();
-        const data = await service.getDashboardSummary(track);
+        const [data, trackStats] = await Promise.all([
+          service.getDashboardSummary(track),
+          service.getStudyStats(track),
+        ]);
         setSummary(data);
+        setStats(trackStats);
       } catch (err) {
         setError(err instanceof Error ? err.message : '加载学习数据失败');
       } finally {
@@ -197,6 +203,8 @@ export function HomeScreen({
                   <Text style={styles.primaryButtonText}>开始今日复习</Text>
                 </Pressable>
               </View>
+
+              {stats ? <SwipeableStatsCard stats={stats} /> : null}
 
               <Text style={styles.sectionTitle}>牌组（Deck）</Text>
             </View>

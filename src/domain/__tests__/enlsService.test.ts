@@ -264,4 +264,31 @@ describe('EnlsService (Tickets 1 & 2: initialization, queue, FSRS scheduling)', 
     expect(restored.reviewState.reps).toBe(0);
     expect((await service.getDashboardSummary('de')).newRemainingToday).toBe(20);
   });
+
+  it('computes per-LanguageTrack study stats including streak, 7-day bars, and 30-day heatmap', async () => {
+    await service.initialize();
+    const deEntries = await service.listEntries('de');
+
+    // Day 1: review 2 German entries
+    await service.submitReview(deEntries[0].id, 3);
+    await service.submitReview(deEntries[1].id, 4);
+
+    // Day 2: advance 24h, review 1 German entry
+    clock.advanceHours(24);
+    await service.submitReview(deEntries[2].id, 3);
+
+    const deStats = await service.getStudyStats('de');
+    expect(deStats.reviewedToday).toBe(1);
+    expect(deStats.streakDays).toBe(2);
+    expect(deStats.last7Days).toHaveLength(7);
+    expect(deStats.last7Days[6].count).toBe(1);
+    expect(deStats.last7Days[5].count).toBe(2);
+    expect(deStats.last30Days).toHaveLength(30);
+    expect(deStats.last30Days[29].level).toBe(1);
+
+    // English track remains completely isolated at 0
+    const enStats = await service.getStudyStats('en');
+    expect(enStats.reviewedToday).toBe(0);
+    expect(enStats.streakDays).toBe(0);
+  });
 });

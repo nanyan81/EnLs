@@ -152,3 +152,24 @@ export interface BackupSnapshot {
   decks: Deck[];
   entries: Entry[];
 }
+
+export interface DailyBarBucket {
+  dayKey: string;
+  label: string;
+  count: number;
+}
+
+export interface HeatmapDayBucket {
+  dayKey: string;
+  count: number;
+  level: 0 | 1 | 2 | 3 | 4;
+}
+
+export interface StudyStats {
+  languageTrack: LanguageTrack;
+  reviewedToday: number;
+  streakDays: number;
+  masteredCount: number;
+  last7Days: DailyBarBucket[];
+  last30Days: HeatmapDayBucket[];
+}
