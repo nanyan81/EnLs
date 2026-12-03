@@ -56,11 +56,48 @@ CREATE TABLE IF NOT EXISTS entry_tags (
 CREATE TABLE IF NOT EXISTS review_logs (
   id TEXT PRIMARY KEY NOT NULL,
   entry_id TEXT NOT NULL,
+  study_plan_id TEXT,
   language_track TEXT NOT NULL CHECK (language_track IN ('en', 'de')),
   rating INTEGER NOT NULL CHECK (rating IN (1, 2, 3, 4)),
   was_new INTEGER NOT NULL DEFAULT 0,
   reviewed_at TEXT NOT NULL,
   local_day TEXT NOT NULL,
+  FOREIGN KEY (entry_id) REFERENCES entries(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS study_plans (
+  id TEXT PRIMARY KEY NOT NULL,
+  language_track TEXT NOT NULL CHECK (language_track IN ('en', 'de')),
+  name TEXT NOT NULL,
+  daily_new_limit INTEGER NOT NULL DEFAULT 20,
+  is_active INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS study_plan_decks (
+  study_plan_id TEXT NOT NULL,
+  deck_id TEXT NOT NULL,
+  PRIMARY KEY (study_plan_id, deck_id),
+  FOREIGN KEY (study_plan_id) REFERENCES study_plans(id) ON DELETE CASCADE,
+  FOREIGN KEY (deck_id) REFERENCES decks(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS plan_entry_states (
+  study_plan_id TEXT NOT NULL,
+  entry_id TEXT NOT NULL,
+  fsrs_state TEXT NOT NULL DEFAULT 'New' CHECK (fsrs_state IN ('New', 'Learning', 'Review', 'Relearning')),
+  due_at TEXT NOT NULL,
+  stability REAL NOT NULL DEFAULT 0,
+  difficulty REAL NOT NULL DEFAULT 0,
+  elapsed_days INTEGER NOT NULL DEFAULT 0,
+  scheduled_days INTEGER NOT NULL DEFAULT 0,
+  reps INTEGER NOT NULL DEFAULT 0,
+  lapses INTEGER NOT NULL DEFAULT 0,
+  last_review_at TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (study_plan_id, entry_id),
+  FOREIGN KEY (study_plan_id) REFERENCES study_plans(id) ON DELETE CASCADE,
   FOREIGN KEY (entry_id) REFERENCES entries(id) ON DELETE CASCADE
 );
 
@@ -75,6 +112,9 @@ CREATE INDEX IF NOT EXISTS idx_entries_track_deck ON entries(language_track, dec
 CREATE INDEX IF NOT EXISTS idx_entries_track_state_due ON entries(language_track, fsrs_state, due_at);
 CREATE INDEX IF NOT EXISTS idx_entry_tags_tag ON entry_tags(tag);
 CREATE INDEX IF NOT EXISTS idx_review_logs_track_day ON review_logs(language_track, local_day, was_new);
+CREATE INDEX IF NOT EXISTS idx_study_plans_track ON study_plans(language_track, is_active);
+CREATE INDEX IF NOT EXISTS idx_plan_entry_states_plan_state_due ON plan_entry_states(study_plan_id, fsrs_state, due_at);
+CREATE INDEX IF NOT EXISTS idx_review_logs_plan_day ON review_logs(study_plan_id, local_day, was_new);
 `;
 
 export async function applySchema(db: DatabasePort): Promise<void> {

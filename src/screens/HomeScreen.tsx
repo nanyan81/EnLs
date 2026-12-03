@@ -3,14 +3,23 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
+  Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { SwipeableStatsCard } from '../components/SwipeableStatsCard';
 import { EnlsService } from '../domain/enlsService';
-import { DeckSummary, LanguageTrack, StudyStats, TrackDashboardSummary } from '../domain/types';
+import {
+  DeckSummary,
+  LanguageTrack,
+  StudyPlanSummary,
+  StudyStats,
+  TrackDashboardSummary,
+} from '../domain/types';
 import { COLORS } from '../theme/colors';
 
 export interface HomeScreenProps {
@@ -42,6 +51,12 @@ export function HomeScreen({
   const [stats, setStats] = useState<StudyStats | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [planModalVisible, setPlanModalVisible] = useState(false);
+  const [editingPlanId, setEditingPlanId] = useState<string | null>(null);
+  const [planFormVisible, setPlanFormVisible] = useState(false);
+  const [planNameInput, setPlanNameInput] = useState('');
+  const [planLimitInput, setPlanLimitInput] = useState('20');
+  const [selectedDeckIds, setSelectedDeckIds] = useState<string[]>([]);
 
   const loadDashboard = useCallback(
     async (track: LanguageTrack) => {
@@ -89,6 +104,75 @@ export function HomeScreen({
       return;
     }
     Alert.alert('速记入口', '词条录入表单将在词库切片中接入。');
+  };
+
+  const openCreatePlanForm = () => {
+    setEditingPlanId(null);
+    setPlanNameInput('');
+    setPlanLimitInput('20');
+    setSelectedDeckIds(summary?.decks.map((d) => d.deck.id) ?? []);
+    setPlanFormVisible(true);
+  };
+
+  const openEditPlanForm = (item: StudyPlanSummary) => {
+    setEditingPlanId(item.plan.id);
+    setPlanNameInput(item.plan.name);
+    setPlanLimitInput(String(item.plan.dailyNewLimit));
+    setSelectedDeckIds(item.plan.deckIds);
+    setPlanFormVisible(true);
+  };
+
+  const toggleDeckSelection = (deckId: string) => {
+    setSelectedDeckIds((prev) =>
+      prev.includes(deckId) ? prev.filter((id) => id !== deckId) : [...prev, deckId]
+    );
+  };
+
+  const handleSavePlan = async () => {
+    const cleanName = planNameInput.trim();
+    if (!cleanName) {
+      Alert.alert('提示', '请输入学习方案名称');
+      return;
+    }
+    const limit = Math.max(1, parseInt(planLimitInput, 10) || 20);
+    if (editingPlanId) {
+      await service.updateStudyPlan(editingPlanId, {
+        name: cleanName,
+        deckIds: selectedDeckIds,
+        dailyNewLimit: limit,
+      });
+    } else {
+      const created = await service.createStudyPlan(activeTrack, {
+        name: cleanName,
+        deckIds: selectedDeckIds,
+        dailyNewLimit: limit,
+      });
+      await service.setActiveStudyPlan(activeTrack, created.id);
+    }
+    setPlanFormVisible(false);
+    await loadDashboard(activeTrack);
+  };
+
+  const handleSwitchPlan = async (planId: string) => {
+    await service.setActiveStudyPlan(activeTrack, planId);
+    setPlanModalVisible(false);
+    await loadDashboard(activeTrack);
+  };
+
+  const handleDeletePlan = (item: StudyPlanSummary) => {
+    Alert.alert('删除学习方案', `确定要删除「${item.plan.name}」吗？该方案下的独立学习进度将被清除。`, [
+      { text: '取消', style: 'cancel' },
+      {
+        text: '删除',
+        style: 'destructive',
+        onPress: () => {
+          void (async () => {
+            await service.deleteStudyPlan(item.plan.id);
+            await loadDashboard(activeTrack);
+          })();
+        },
+      },
+    ]);
   };
 
   const renderDeckItem = ({ item }: { item: DeckSummary }) => (
@@ -176,7 +260,26 @@ export function HomeScreen({
           ListHeaderComponent={
             <View>
               <View style={styles.summaryCard}>
-                <Text style={styles.summaryTitle}>今日学习概览</Text>
+                <View style={styles.planHeaderRow}>
+                  <View style={styles.planTitleWrap}>
+                    <Text style={styles.summaryTitle}>今日学习概览</Text>
+                    <Text testID="active-plan-name" style={styles.activePlanBadge}>
+                      {summary.activePlan
+                        ? `方案：${summary.activePlan.plan.name}（已学 ${summary.activePlan.studiedEntries} / ${summary.activePlan.totalEntries}）`
+                        : '暂无学习方案'}
+                    </Text>
+                  </View>
+                  <Pressable
+                    testID="manage-plans-button"
+                    style={styles.switchPlanBtn}
+                    onPress={() => {
+                      setPlanFormVisible(false);
+                      setPlanModalVisible(true);
+                    }}
+                  >
+                    <Text style={styles.switchPlanText}>切换方案</Text>
+                  </Pressable>
+                </View>
                 <View style={styles.kpiRow}>
                   <View style={styles.kpiBox}>
                     <Text testID="due-count-value" style={styles.kpiValue}>
@@ -224,6 +327,110 @@ export function HomeScreen({
       >
         <Text style={styles.fabText}>+ 速记</Text>
       </Pressable>
+
+      <Modal
+        visible={planModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setPlanModalVisible(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>
+                {planFormVisible ? (editingPlanId ? '编辑学习方案' : '新建学习方案') : '学习方案（Study Plan）'}
+              </Text>
+              <Pressable onPress={() => setPlanModalVisible(false)}>
+                <Text style={styles.modalClose}>关闭</Text>
+              </Pressable>
+            </View>
+
+            {planFormVisible ? (
+              <ScrollView style={styles.modalBody}>
+                <Text style={styles.formLabel}>方案名称</Text>
+                <TextInput
+                  testID="plan-name-input"
+                  style={styles.formInput}
+                  value={planNameInput}
+                  onChangeText={setPlanNameInput}
+                  placeholder="例如：六级一轮刷词"
+                />
+                <Text style={styles.formLabel}>每日新词上限</Text>
+                <TextInput
+                  testID="plan-limit-input"
+                  style={styles.formInput}
+                  value={planLimitInput}
+                  onChangeText={setPlanLimitInput}
+                  keyboardType="number-pad"
+                />
+                <Text style={styles.formLabel}>勾选包含的牌组（Deck）</Text>
+                {(summary?.decks ?? []).map((d) => {
+                  const checked = selectedDeckIds.includes(d.deck.id);
+                  return (
+                    <Pressable
+                      key={d.deck.id}
+                      testID={`plan-deck-checkbox-${d.deck.id}`}
+                      style={[styles.deckCheckRow, checked && styles.deckCheckRowActive]}
+                      onPress={() => toggleDeckSelection(d.deck.id)}
+                    >
+                      <Text style={styles.deckCheckText}>
+                        {checked ? '☑' : '☐'} {d.deck.name}（{d.totalEntries} 词）
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+                <View style={styles.formActions}>
+                  <Pressable style={styles.cancelBtn} onPress={() => setPlanFormVisible(false)}>
+                    <Text style={styles.cancelBtnText}>返回</Text>
+                  </Pressable>
+                  <Pressable
+                    testID="save-plan-button"
+                    style={styles.savePlanBtn}
+                    onPress={() => void handleSavePlan()}
+                  >
+                    <Text style={styles.savePlanBtnText}>保存方案</Text>
+                  </Pressable>
+                </View>
+              </ScrollView>
+            ) : (
+              <ScrollView style={styles.modalBody}>
+                {(summary?.plans ?? []).map((item) => (
+                  <View key={item.plan.id} style={styles.planItemCard}>
+                    <Pressable
+                      testID={`select-plan-${item.plan.id}`}
+                      style={styles.planItemMain}
+                      onPress={() => void handleSwitchPlan(item.plan.id)}
+                    >
+                      <Text style={styles.planItemName}>
+                        {item.plan.isActive ? '● ' : '○ '}
+                        {item.plan.name}
+                      </Text>
+                      <Text style={styles.planItemMeta}>
+                        已学 {item.studiedEntries}/{item.totalEntries} · 每日新词 {item.plan.dailyNewLimit}
+                      </Text>
+                    </Pressable>
+                    <View style={styles.planItemActions}>
+                      <Pressable onPress={() => openEditPlanForm(item)}>
+                        <Text style={styles.planEditLink}>编辑</Text>
+                      </Pressable>
+                      <Pressable onPress={() => handleDeletePlan(item)}>
+                        <Text style={styles.planDeleteLink}>删除</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                ))}
+                <Pressable
+                  testID="create-plan-button"
+                  style={styles.primaryButton}
+                  onPress={openCreatePlanForm}
+                >
+                  <Text style={styles.primaryButtonText}>+ 新建学习方案</Text>
+                </Pressable>
+              </ScrollView>
+            )}
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -434,5 +641,160 @@ const styles = StyleSheet.create({
   },
   pressed: {
     opacity: 0.78,
+  },
+  planHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    marginBottom: 8,
+    gap: 8,
+  },
+  planTitleWrap: {
+    flex: 1,
+  },
+  activePlanBadge: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: COLORS.primary,
+    marginTop: 2,
+  },
+  switchPlanBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: COLORS.surfaceMuted,
+  },
+  switchPlanText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: COLORS.primary,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.4)',
+    justifyContent: 'flex-end',
+  },
+  modalCard: {
+    backgroundColor: COLORS.surface,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
+    maxHeight: '80%',
+    padding: 16,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  modalTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: COLORS.textPrimary,
+  },
+  modalClose: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: COLORS.textSecondary,
+  },
+  modalBody: {
+    marginBottom: 8,
+  },
+  planItemCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    marginBottom: 10,
+  },
+  planItemMain: {
+    flex: 1,
+  },
+  planItemName: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: COLORS.textPrimary,
+  },
+  planItemMeta: {
+    fontSize: 12,
+    color: COLORS.textSecondary,
+    marginTop: 2,
+  },
+  planItemActions: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  planEditLink: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: COLORS.primary,
+  },
+  planDeleteLink: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: COLORS.danger,
+  },
+  formLabel: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: COLORS.textSecondary,
+    marginBottom: 6,
+    marginTop: 8,
+  },
+  formInput: {
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    fontSize: 14,
+    color: COLORS.textPrimary,
+  },
+  deckCheckRow: {
+    padding: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    marginBottom: 6,
+  },
+  deckCheckRowActive: {
+    borderColor: COLORS.primary,
+    backgroundColor: '#EFF6FF',
+  },
+  deckCheckText: {
+    fontSize: 14,
+    color: COLORS.textPrimary,
+  },
+  formActions: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 14,
+  },
+  cancelBtn: {
+    flex: 1,
+    paddingVertical: 11,
+    borderRadius: 10,
+    backgroundColor: COLORS.surfaceMuted,
+    alignItems: 'center',
+  },
+  cancelBtnText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: COLORS.textPrimary,
+  },
+  savePlanBtn: {
+    flex: 1,
+    paddingVertical: 11,
+    borderRadius: 10,
+    backgroundColor: COLORS.primary,
+    alignItems: 'center',
+  },
+  savePlanBtnText: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: COLORS.primaryText,
   },
 });

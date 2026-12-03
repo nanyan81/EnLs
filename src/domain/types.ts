@@ -57,6 +57,39 @@ export interface DeckSummary {
   newCount: number;
 }
 
+export interface StudyPlan {
+  id: string;
+  languageTrack: LanguageTrack;
+  name: string;
+  deckIds: string[];
+  dailyNewLimit: number;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StudyPlanSummary {
+  plan: StudyPlan;
+  totalEntries: number;
+  studiedEntries: number;
+  dueCount: number;
+  newCount: number;
+  newRemainingToday: number;
+}
+
+export interface StudyPlanDraftInput {
+  name: string;
+  deckIds: string[];
+  dailyNewLimit?: number;
+}
+
+export interface PlanEntryStateSnapshot {
+  studyPlanId: string;
+  entryId: string;
+  reviewState: ReviewState;
+  updatedAt: string;
+}
+
 export interface TrackDashboardSummary {
   languageTrack: LanguageTrack;
   dueCount: number;
@@ -65,6 +98,8 @@ export interface TrackDashboardSummary {
   dailyNewLimit: number;
   totalEntries: number;
   decks: DeckSummary[];
+  activePlan: StudyPlanSummary | null;
+  plans: StudyPlanSummary[];
 }
 
 export interface TrackSettings {
@@ -76,6 +111,7 @@ export interface TrackSettings {
 export interface ReviewQueue {
   languageTrack: LanguageTrack;
   deckId: string | null;
+  studyPlanId?: string | null;
   dueCount: number;
   newCount: number;
   entries: Entry[];
@@ -85,6 +121,7 @@ export interface SubmitReviewResult {
   updatedEntry: Entry;
   previousReviewState: ReviewState;
   reviewLogId: string;
+  studyPlanId?: string;
   shouldRequeueInSession: boolean;
 }
 
@@ -112,7 +149,15 @@ export type ImportFormat = 'csv' | 'json';
 export interface ImportReport {
   importedCount: number;
   skippedCount: number;
+  duplicateCount?: number;
   errors: string[];
+}
+
+export interface ImportProgress {
+  processed: number;
+  total: number;
+  importedCount: number;
+  skippedCount: number;
 }
 
 export type AiProviderType = 'gemini' | 'openai-compatible';
@@ -151,6 +196,8 @@ export interface BackupSnapshot {
   };
   decks: Deck[];
   entries: Entry[];
+  studyPlans?: StudyPlan[];
+  planEntryStates?: PlanEntryStateSnapshot[];
 }
 
 export interface DailyBarBucket {

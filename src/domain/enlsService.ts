@@ -38,12 +38,17 @@ import {
   FsrsState,
   HeatmapDayBucket,
   ImportFormat,
+  ImportProgress,
   ImportReport,
   LanguageTrack,
+  PlanEntryStateSnapshot,
   RestoreBackupReport,
   ReviewQueue,
   ReviewRating,
   ReviewState,
+  StudyPlan,
+  StudyPlanDraftInput,
+  StudyPlanSummary,
   StudyStats,
   SubmitReviewResult,
   SystemVoiceOption,
@@ -258,9 +263,80 @@ export class EnlsService {
 
         await this.db.run(`INSERT INTO meta (key, value) VALUES ('starter_seeded', '1')`);
       }
+
+      const logCols = await this.db.getAll<{ name: string }>(`PRAGMA table_info(review_logs)`);
+      if (!logCols.some((c) => c.name === 'study_plan_id')) {
+        await this.db.run(`ALTER TABLE review_logs ADD COLUMN study_plan_id TEXT`);
+      }
+
+      await this.migrateToStudyPlans();
     });
 
     this.initialized = true;
+  }
+
+  private async migrateToStudyPlans(): Promise<void> {
+    const nowIso = this.clock.now().toISOString();
+    for (const track of ['en', 'de'] as const) {
+      const existingPlan = await this.db.getFirst<{ count: number }>(
+        `SELECT COUNT(*) AS count FROM study_plans WHERE language_track = ?`,
+        [track]
+      );
+      if ((existingPlan?.count ?? 0) > 0) {
+        continue;
+      }
+
+      const settings = await this.getSettings(track);
+      const defaultPlanId = `default-plan-${track}`;
+      await this.db.run(
+        `INSERT INTO study_plans (id, language_track, name, daily_new_limit, is_active, created_at, updated_at)
+         VALUES (?, ?, '默认学习方案', ?, 1, ?, ?)`,
+        [defaultPlanId, track, settings.dailyNewLimit, nowIso, nowIso]
+      );
+
+      const decks = await this.db.getAll<{ id: string }>(
+        `SELECT id FROM decks WHERE language_track = ?`,
+        [track]
+      );
+      for (const d of decks) {
+        await this.db.run(
+          `INSERT OR IGNORE INTO study_plan_decks (study_plan_id, deck_id) VALUES (?, ?)`,
+          [defaultPlanId, d.id]
+        );
+      }
+
+      const entries = await this.db.getAll<EntryRow>(
+        `SELECT * FROM entries WHERE language_track = ? AND (fsrs_state != 'New' OR reps > 0 OR lapses > 0)`,
+        [track]
+      );
+      for (const e of entries) {
+        await this.db.run(
+          `INSERT OR IGNORE INTO plan_entry_states (
+            study_plan_id, entry_id, fsrs_state, due_at, stability, difficulty,
+            elapsed_days, scheduled_days, reps, lapses, last_review_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            defaultPlanId,
+            e.id,
+            e.fsrs_state,
+            e.due_at,
+            e.stability,
+            e.difficulty,
+            e.elapsed_days,
+            e.scheduled_days,
+            e.reps,
+            e.lapses,
+            e.last_review_at,
+            e.updated_at || nowIso,
+          ]
+        );
+      }
+
+      await this.db.run(
+        `UPDATE review_logs SET study_plan_id = ? WHERE language_track = ? AND study_plan_id IS NULL`,
+        [defaultPlanId, track]
+      );
+    }
   }
 
   async getSettings(track: LanguageTrack): Promise<TrackSettings> {
@@ -298,6 +374,12 @@ export class EnlsService {
          auto_play_tts = excluded.auto_play_tts`,
       [track, nextLimit, nextAutoPlay ? 1 : 0]
     );
+    if (patch.dailyNewLimit !== undefined) {
+      await this.db.run(
+        `UPDATE study_plans SET daily_new_limit = ? WHERE language_track = ? AND is_active = 1`,
+        [nextLimit, track]
+      );
+    }
 
     return {
       languageTrack: track,
@@ -583,19 +665,267 @@ export class EnlsService {
     return rows.map(mapDeckRow);
   }
 
+  async listStudyPlans(track: LanguageTrack): Promise<StudyPlan[]> {
+    const planRows = await this.db.getAll<{
+      id: string;
+      language_track: LanguageTrack;
+      name: string;
+      daily_new_limit: number;
+      is_active: number;
+      created_at: string;
+      updated_at: string;
+    }>(
+      `SELECT id, language_track, name, daily_new_limit, is_active, created_at, updated_at
+       FROM study_plans
+       WHERE language_track = ?
+       ORDER BY is_active DESC, created_at ASC`,
+      [track]
+    );
+
+    const deckLinks = await this.db.getAll<{ study_plan_id: string; deck_id: string }>(
+      `SELECT spd.study_plan_id, spd.deck_id
+       FROM study_plan_decks spd
+       INNER JOIN study_plans sp ON sp.id = spd.study_plan_id
+       WHERE sp.language_track = ?`,
+      [track]
+    );
+
+    const decksByPlan = new Map<string, string[]>();
+    for (const link of deckLinks) {
+      const list = decksByPlan.get(link.study_plan_id) ?? [];
+      list.push(link.deck_id);
+      decksByPlan.set(link.study_plan_id, list);
+    }
+
+    return planRows.map((row) => ({
+      id: row.id,
+      languageTrack: row.language_track,
+      name: row.name,
+      deckIds: decksByPlan.get(row.id) ?? [],
+      dailyNewLimit: row.daily_new_limit,
+      isActive: row.is_active === 1,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }));
+  }
+
+  async createStudyPlan(track: LanguageTrack, input: StudyPlanDraftInput): Promise<StudyPlan> {
+    const cleanName = input.name.trim();
+    if (!cleanName) {
+      throw new Error('学习方案名称不能为空');
+    }
+    const deckIds = Array.from(new Set(input.deckIds));
+    const dailyNewLimit = Math.max(1, Math.round(input.dailyNewLimit ?? 20));
+    const nowIso = this.clock.now().toISOString();
+    const id = `plan-${track}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+    const existing = await this.db.getFirst<{ count: number }>(
+      `SELECT COUNT(*) AS count FROM study_plans WHERE language_track = ? AND is_active = 1`,
+      [track]
+    );
+    const isActive = (existing?.count ?? 0) === 0;
+
+    await this.db.withTransaction(async () => {
+      await this.db.run(
+        `INSERT INTO study_plans (id, language_track, name, daily_new_limit, is_active, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [id, track, cleanName, dailyNewLimit, isActive ? 1 : 0, nowIso, nowIso]
+      );
+      for (const deckId of deckIds) {
+        await this.db.run(
+          `INSERT OR IGNORE INTO study_plan_decks (study_plan_id, deck_id) VALUES (?, ?)`,
+          [id, deckId]
+        );
+      }
+    });
+
+    return {
+      id,
+      languageTrack: track,
+      name: cleanName,
+      deckIds,
+      dailyNewLimit,
+      isActive,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+  }
+
+  async updateStudyPlan(
+    planId: string,
+    input: Partial<StudyPlanDraftInput>
+  ): Promise<StudyPlan> {
+    const row = await this.db.getFirst<{
+      id: string;
+      language_track: LanguageTrack;
+      name: string;
+      daily_new_limit: number;
+      is_active: number;
+      created_at: string;
+      updated_at: string;
+    }>(`SELECT * FROM study_plans WHERE id = ?`, [planId]);
+    if (!row) {
+      throw new Error(`StudyPlan not found: ${planId}`);
+    }
+
+    const nextName = input.name !== undefined ? input.name.trim() : row.name;
+    if (!nextName) {
+      throw new Error('学习方案名称不能为空');
+    }
+    const nextLimit =
+      input.dailyNewLimit !== undefined
+        ? Math.max(1, Math.round(input.dailyNewLimit))
+        : row.daily_new_limit;
+    const nowIso = this.clock.now().toISOString();
+
+    await this.db.withTransaction(async () => {
+      await this.db.run(
+        `UPDATE study_plans SET name = ?, daily_new_limit = ?, updated_at = ? WHERE id = ?`,
+        [nextName, nextLimit, nowIso, planId]
+      );
+      if (input.deckIds !== undefined) {
+        const nextDeckIds = Array.from(new Set(input.deckIds));
+        await this.db.run(`DELETE FROM study_plan_decks WHERE study_plan_id = ?`, [planId]);
+        for (const deckId of nextDeckIds) {
+          await this.db.run(
+            `INSERT OR IGNORE INTO study_plan_decks (study_plan_id, deck_id) VALUES (?, ?)`,
+            [planId, deckId]
+          );
+        }
+      }
+    });
+
+    const plans = await this.listStudyPlans(row.language_track);
+    const updated = plans.find((p) => p.id === planId);
+    if (!updated) {
+      throw new Error(`StudyPlan not found after update: ${planId}`);
+    }
+    return updated;
+  }
+
+  async setActiveStudyPlan(track: LanguageTrack, planId: string): Promise<void> {
+    const target = await this.db.getFirst<{ id: string }>(
+      `SELECT id FROM study_plans WHERE id = ? AND language_track = ?`,
+      [planId, track]
+    );
+    if (!target) {
+      throw new Error('目标学习方案不存在或不属于当前语言空间');
+    }
+    const nowIso = this.clock.now().toISOString();
+    await this.db.withTransaction(async () => {
+      await this.db.run(`UPDATE study_plans SET is_active = 0 WHERE language_track = ?`, [track]);
+      await this.db.run(
+        `UPDATE study_plans SET is_active = 1, updated_at = ? WHERE id = ?`,
+        [nowIso, planId]
+      );
+    });
+  }
+
+  async deleteStudyPlan(planId: string): Promise<void> {
+    const target = await this.db.getFirst<{ id: string; language_track: LanguageTrack; is_active: number }>(
+      `SELECT id, language_track, is_active FROM study_plans WHERE id = ?`,
+      [planId]
+    );
+    if (!target) return;
+
+    await this.db.withTransaction(async () => {
+      await this.db.run(`DELETE FROM study_plans WHERE id = ?`, [planId]);
+      if (target.is_active === 1) {
+        const nextPlan = await this.db.getFirst<{ id: string }>(
+          `SELECT id FROM study_plans WHERE language_track = ? ORDER BY created_at ASC LIMIT 1`,
+          [target.language_track]
+        );
+        if (nextPlan) {
+          await this.db.run(`UPDATE study_plans SET is_active = 1 WHERE id = ?`, [nextPlan.id]);
+        }
+      }
+    });
+  }
+
+  private async resolveStudyPlanId(track: LanguageTrack, explicitPlanId?: string): Promise<string | null> {
+    if (explicitPlanId) {
+      return explicitPlanId;
+    }
+    const active = await this.db.getFirst<{ id: string }>(
+      `SELECT id FROM study_plans WHERE language_track = ? AND is_active = 1 LIMIT 1`,
+      [track]
+    );
+    if (active) {
+      return active.id;
+    }
+    const first = await this.db.getFirst<{ id: string }>(
+      `SELECT id FROM study_plans WHERE language_track = ? ORDER BY created_at ASC LIMIT 1`,
+      [track]
+    );
+    return first?.id ?? null;
+  }
+
+  private async getPlanSummary(plan: StudyPlan, nowIso: string, todayKey: string): Promise<StudyPlanSummary> {
+    if (plan.deckIds.length === 0) {
+      return {
+        plan,
+        totalEntries: 0,
+        studiedEntries: 0,
+        dueCount: 0,
+        newCount: 0,
+        newRemainingToday: 0,
+      };
+    }
+
+    const statsRow = await this.db.getFirst<{
+      total_count: number;
+      studied_count: number;
+      due_count: number;
+      new_count: number;
+    }>(
+      `SELECT
+         COUNT(*) AS total_count,
+         SUM(CASE WHEN COALESCE(pes.fsrs_state, 'New') != 'New' THEN 1 ELSE 0 END) AS studied_count,
+         SUM(CASE WHEN COALESCE(pes.fsrs_state, 'New') != 'New' AND pes.due_at <= ? THEN 1 ELSE 0 END) AS due_count,
+         SUM(CASE WHEN COALESCE(pes.fsrs_state, 'New') = 'New' THEN 1 ELSE 0 END) AS new_count
+       FROM entries e
+       INNER JOIN study_plan_decks spd ON spd.deck_id = e.deck_id AND spd.study_plan_id = ?
+       LEFT JOIN plan_entry_states pes ON pes.entry_id = e.id AND pes.study_plan_id = ?
+       WHERE e.language_track = ?`,
+      [nowIso, plan.id, plan.id, plan.languageTrack]
+    );
+
+    const newStudiedRow = await this.db.getFirst<{ count: number }>(
+      `SELECT COUNT(*) AS count
+       FROM review_logs
+       WHERE study_plan_id = ? AND local_day = ? AND was_new = 1`,
+      [plan.id, todayKey]
+    );
+
+    const totalEntries = statsRow?.total_count ?? 0;
+    const studiedEntries = statsRow?.studied_count ?? 0;
+    const dueCount = statsRow?.due_count ?? 0;
+    const newCount = statsRow?.new_count ?? 0;
+    const newStudiedToday = newStudiedRow?.count ?? 0;
+    const newRemainingToday = Math.min(newCount, Math.max(0, plan.dailyNewLimit - newStudiedToday));
+
+    return {
+      plan,
+      totalEntries,
+      studiedEntries,
+      dueCount,
+      newCount,
+      newRemainingToday,
+    };
+  }
+
   async getDashboardSummary(track: LanguageTrack): Promise<TrackDashboardSummary> {
     const now = this.clock.now();
     const nowIso = now.toISOString();
     const todayKey = toLocalDayKey(now);
     const settings = await this.getSettings(track);
 
-    const newStudiedRow = await this.db.getFirst<{ count: number }>(
-      `SELECT COUNT(*) AS count
-       FROM review_logs
-       WHERE language_track = ? AND local_day = ? AND was_new = 1`,
-      [track, todayKey]
-    );
-    const newStudiedToday = newStudiedRow?.count ?? 0;
+    const rawPlans = await this.listStudyPlans(track);
+    const plans: StudyPlanSummary[] = [];
+    for (const p of rawPlans) {
+      plans.push(await this.getPlanSummary(p, nowIso, todayKey));
+    }
+    const activePlan = plans.find((p) => p.plan.isActive) ?? plans[0] ?? null;
 
     const deckRows = await this.db.getAll<DeckRow>(
       `SELECT id, language_track, name, is_starter, created_at, updated_at
@@ -605,6 +935,7 @@ export class EnlsService {
       [track]
     );
 
+    const activePlanId = activePlan?.plan.id ?? '';
     const countRows = await this.db.getAll<{
       deck_id: string;
       total_count: number;
@@ -612,51 +943,39 @@ export class EnlsService {
       new_count: number;
     }>(
       `SELECT
-         deck_id,
+         e.deck_id,
          COUNT(*) AS total_count,
-         SUM(CASE WHEN fsrs_state != 'New' AND due_at <= ? THEN 1 ELSE 0 END) AS due_count,
-         SUM(CASE WHEN fsrs_state = 'New' THEN 1 ELSE 0 END) AS new_count
-       FROM entries
-       WHERE language_track = ?
-       GROUP BY deck_id`,
-      [nowIso, track]
+         SUM(CASE WHEN COALESCE(pes.fsrs_state, 'New') != 'New' AND pes.due_at <= ? THEN 1 ELSE 0 END) AS due_count,
+         SUM(CASE WHEN COALESCE(pes.fsrs_state, 'New') = 'New' THEN 1 ELSE 0 END) AS new_count
+       FROM entries e
+       LEFT JOIN plan_entry_states pes ON pes.entry_id = e.id AND pes.study_plan_id = ?
+       WHERE e.language_track = ?
+       GROUP BY e.deck_id`,
+      [nowIso, activePlanId, track]
     );
 
     const countsByDeck = new Map(countRows.map((row) => [row.deck_id, row]));
 
-    let dueCount = 0;
-    let totalNewEntries = 0;
-    let totalEntries = 0;
-
     const decks: DeckSummary[] = deckRows.map((deckRow) => {
       const counts = countsByDeck.get(deckRow.id);
-      const deckTotal = counts?.total_count ?? 0;
-      const deckDue = counts?.due_count ?? 0;
-      const deckNew = counts?.new_count ?? 0;
-      totalEntries += deckTotal;
-      dueCount += deckDue;
-      totalNewEntries += deckNew;
       return {
         deck: mapDeckRow(deckRow),
-        totalEntries: deckTotal,
-        dueCount: deckDue,
-        newCount: deckNew,
+        totalEntries: counts?.total_count ?? 0,
+        dueCount: counts?.due_count ?? 0,
+        newCount: counts?.new_count ?? 0,
       };
     });
 
-    const newRemainingToday = Math.min(
-      totalNewEntries,
-      Math.max(0, settings.dailyNewLimit - newStudiedToday)
-    );
-
     return {
       languageTrack: track,
-      dueCount,
-      newRemainingToday,
-      totalNewEntries,
-      dailyNewLimit: settings.dailyNewLimit,
-      totalEntries,
+      dueCount: activePlan?.dueCount ?? 0,
+      newRemainingToday: activePlan?.newRemainingToday ?? 0,
+      totalNewEntries: activePlan?.newCount ?? 0,
+      dailyNewLimit: activePlan?.plan.dailyNewLimit ?? settings.dailyNewLimit,
+      totalEntries: activePlan?.totalEntries ?? 0,
       decks,
+      activePlan,
+      plans,
     };
   }
 
@@ -696,48 +1015,107 @@ export class EnlsService {
     return this.hydrateEntries(track, entryRows);
   }
 
-  async buildReviewQueue(track: LanguageTrack, deckId?: string): Promise<ReviewQueue> {
+  async buildReviewQueue(
+    track: LanguageTrack,
+    deckIdOrOptions?: string | { deckId?: string; studyPlanId?: string }
+  ): Promise<ReviewQueue> {
+    const deckId = typeof deckIdOrOptions === 'string' ? deckIdOrOptions : deckIdOrOptions?.deckId;
+    const explicitPlanId = typeof deckIdOrOptions === 'object' ? deckIdOrOptions?.studyPlanId : undefined;
+    const studyPlanId = await this.resolveStudyPlanId(track, explicitPlanId);
+
     const now = this.clock.now();
     const nowIso = now.toISOString();
     const todayKey = toLocalDayKey(now);
     const settings = await this.getSettings(track);
 
-    const newStudiedRow = await this.db.getFirst<{ count: number }>(
-      `SELECT COUNT(*) AS count
-       FROM review_logs
-       WHERE language_track = ? AND local_day = ? AND was_new = 1`,
-      [track, todayKey]
-    );
-    const newStudiedToday = newStudiedRow?.count ?? 0;
-    const remainingNewQuota = Math.max(0, settings.dailyNewLimit - newStudiedToday);
-
-    const dueParams: (string | number | null)[] = [track, nowIso];
-    const deckClause = deckId ? ' AND deck_id = ?' : '';
-    if (deckId) {
-      dueParams.push(deckId);
+    let dailyNewLimit = settings.dailyNewLimit;
+    if (studyPlanId) {
+      const planRow = await this.db.getFirst<{ daily_new_limit: number }>(
+        `SELECT daily_new_limit FROM study_plans WHERE id = ?`,
+        [studyPlanId]
+      );
+      if (planRow) {
+        dailyNewLimit = planRow.daily_new_limit;
+      }
     }
 
+    const newStudiedRow = studyPlanId
+      ? await this.db.getFirst<{ count: number }>(
+          `SELECT COUNT(*) AS count
+           FROM review_logs
+           WHERE study_plan_id = ? AND local_day = ? AND was_new = 1`,
+          [studyPlanId, todayKey]
+        )
+      : await this.db.getFirst<{ count: number }>(
+          `SELECT COUNT(*) AS count
+           FROM review_logs
+           WHERE language_track = ? AND local_day = ? AND was_new = 1`,
+          [track, todayKey]
+        );
+    const newStudiedToday = newStudiedRow?.count ?? 0;
+    const remainingNewQuota = Math.max(0, dailyNewLimit - newStudiedToday);
+
+    const deckClause = deckId ? ' AND e.deck_id = ?' : '';
+    const planJoin = !deckId && studyPlanId
+      ? ' INNER JOIN study_plan_decks spd ON spd.deck_id = e.deck_id AND spd.study_plan_id = ?'
+      : '';
+
+    const dueParams: (string | number | null)[] = [studyPlanId ?? ''];
+    if (!deckId && studyPlanId) dueParams.push(studyPlanId);
+    dueParams.push(track, nowIso);
+    if (deckId) dueParams.push(deckId);
+
     const dueRows = await this.db.getAll<EntryRow>(
-      `SELECT *
-       FROM entries
-       WHERE language_track = ? AND fsrs_state != 'New' AND due_at <= ?${deckClause}
-       ORDER BY due_at ASC, created_at ASC`,
+      `SELECT
+         e.id, e.language_track, e.deck_id, e.term, e.meaning,
+         e.example_sentence, e.example_translation, e.notes, e.bridge_term,
+         e.de_article, e.de_plural, e.de_verb_forms, e.en_ipa, e.en_pos,
+         COALESCE(pes.fsrs_state, 'New') AS fsrs_state,
+         COALESCE(pes.due_at, e.created_at) AS due_at,
+         COALESCE(pes.stability, 0) AS stability,
+         COALESCE(pes.difficulty, 0) AS difficulty,
+         COALESCE(pes.elapsed_days, 0) AS elapsed_days,
+         COALESCE(pes.scheduled_days, 0) AS scheduled_days,
+         COALESCE(pes.reps, 0) AS reps,
+         COALESCE(pes.lapses, 0) AS lapses,
+         pes.last_review_at AS last_review_at,
+         e.created_at, e.updated_at
+       FROM entries e
+       ${planJoin}
+       LEFT JOIN plan_entry_states pes ON pes.entry_id = e.id AND pes.study_plan_id = ?
+       WHERE e.language_track = ? AND COALESCE(pes.fsrs_state, 'New') != 'New' AND pes.due_at <= ?${deckClause}
+       ORDER BY pes.due_at ASC, e.created_at ASC`,
       dueParams
     );
 
     let newRows: EntryRow[] = [];
     if (remainingNewQuota > 0) {
-      const newParams: (string | number | null)[] = [track];
-      if (deckId) {
-        newParams.push(deckId);
-      }
+      const newParams: (string | number | null)[] = [studyPlanId ?? ''];
+      if (!deckId && studyPlanId) newParams.push(studyPlanId);
+      newParams.push(track);
+      if (deckId) newParams.push(deckId);
       newParams.push(remainingNewQuota);
 
       newRows = await this.db.getAll<EntryRow>(
-        `SELECT *
-         FROM entries
-         WHERE language_track = ? AND fsrs_state = 'New'${deckClause}
-         ORDER BY created_at ASC, id ASC
+        `SELECT
+           e.id, e.language_track, e.deck_id, e.term, e.meaning,
+           e.example_sentence, e.example_translation, e.notes, e.bridge_term,
+           e.de_article, e.de_plural, e.de_verb_forms, e.en_ipa, e.en_pos,
+           'New' AS fsrs_state,
+           e.created_at AS due_at,
+           0 AS stability,
+           0 AS difficulty,
+           0 AS elapsed_days,
+           0 AS scheduled_days,
+           0 AS reps,
+           0 AS lapses,
+           NULL AS last_review_at,
+           e.created_at, e.updated_at
+         FROM entries e
+         ${planJoin}
+         LEFT JOIN plan_entry_states pes ON pes.entry_id = e.id AND pes.study_plan_id = ?
+         WHERE e.language_track = ? AND COALESCE(pes.fsrs_state, 'New') = 'New'${deckClause}
+         ORDER BY e.created_at ASC, e.id ASC
          LIMIT ?`,
         newParams
       );
@@ -747,6 +1125,7 @@ export class EnlsService {
     return {
       languageTrack: track,
       deckId: deckId ?? null,
+      studyPlanId,
       dueCount: dueRows.length,
       newCount: newRows.length,
       entries: combined,
@@ -757,18 +1136,68 @@ export class EnlsService {
     return previewRatings(entry.reviewState, this.clock.now());
   }
 
-  async submitReview(entryId: string, rating: ReviewRating): Promise<SubmitReviewResult> {
+  async submitReview(
+    entryId: string,
+    rating: ReviewRating,
+    explicitStudyPlanId?: string
+  ): Promise<SubmitReviewResult> {
     const row = await this.db.getFirst<EntryRow>(`SELECT * FROM entries WHERE id = ?`, [entryId]);
     if (!row) {
       throw new Error(`Entry not found: ${entryId}`);
     }
+
+    const studyPlanId = await this.resolveStudyPlanId(row.language_track, explicitStudyPlanId);
+    const planStateRow = studyPlanId
+      ? await this.db.getFirst<{
+          fsrs_state: EntryRow['fsrs_state'];
+          due_at: string;
+          stability: number;
+          difficulty: number;
+          elapsed_days: number;
+          scheduled_days: number;
+          reps: number;
+          lapses: number;
+          last_review_at: string | null;
+        }>(
+          `SELECT fsrs_state, due_at, stability, difficulty, elapsed_days, scheduled_days, reps, lapses, last_review_at
+           FROM plan_entry_states
+           WHERE study_plan_id = ? AND entry_id = ?`,
+          [studyPlanId, entryId]
+        )
+      : null;
+
+    const effectiveRow: EntryRow = planStateRow
+      ? {
+          ...row,
+          fsrs_state: planStateRow.fsrs_state,
+          due_at: planStateRow.due_at,
+          stability: planStateRow.stability,
+          difficulty: planStateRow.difficulty,
+          elapsed_days: planStateRow.elapsed_days,
+          scheduled_days: planStateRow.scheduled_days,
+          reps: planStateRow.reps,
+          lapses: planStateRow.lapses,
+          last_review_at: planStateRow.last_review_at,
+        }
+      : {
+          ...row,
+          fsrs_state: 'New',
+          due_at: row.created_at,
+          stability: 0,
+          difficulty: 0,
+          elapsed_days: 0,
+          scheduled_days: 0,
+          reps: 0,
+          lapses: 0,
+          last_review_at: null,
+        };
 
     const tagRows = await this.db.getAll<{ tag: string }>(
       `SELECT tag FROM entry_tags WHERE entry_id = ?`,
       [entryId]
     );
     const currentEntry = mapEntryRow(
-      row,
+      effectiveRow,
       tagRows.map((t) => t.tag)
     );
 
@@ -781,6 +1210,40 @@ export class EnlsService {
     const logId = `rev-${entryId}-${now.getTime()}-${Math.random().toString(36).slice(2, 8)}`;
 
     await this.db.withTransaction(async () => {
+      if (studyPlanId) {
+        await this.db.run(
+          `INSERT INTO plan_entry_states (
+            study_plan_id, entry_id, fsrs_state, due_at, stability, difficulty,
+            elapsed_days, scheduled_days, reps, lapses, last_review_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(study_plan_id, entry_id) DO UPDATE SET
+            fsrs_state = excluded.fsrs_state,
+            due_at = excluded.due_at,
+            stability = excluded.stability,
+            difficulty = excluded.difficulty,
+            elapsed_days = excluded.elapsed_days,
+            scheduled_days = excluded.scheduled_days,
+            reps = excluded.reps,
+            lapses = excluded.lapses,
+            last_review_at = excluded.last_review_at,
+            updated_at = excluded.updated_at`,
+          [
+            studyPlanId,
+            entryId,
+            nextState.state,
+            nextState.dueAt,
+            nextState.stability,
+            nextState.difficulty,
+            nextState.elapsedDays,
+            nextState.scheduledDays,
+            nextState.reps,
+            nextState.lapses,
+            nextState.lastReviewAt,
+            nowIso,
+          ]
+        );
+      }
+
       await this.db.run(
         `UPDATE entries
          SET fsrs_state = ?,
@@ -810,9 +1273,9 @@ export class EnlsService {
       );
 
       await this.db.run(
-        `INSERT INTO review_logs (id, entry_id, language_track, rating, was_new, reviewed_at, local_day)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [logId, entryId, currentEntry.languageTrack, rating, wasNew, nowIso, todayKey]
+        `INSERT INTO review_logs (id, entry_id, study_plan_id, language_track, rating, was_new, reviewed_at, local_day)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [logId, entryId, studyPlanId, currentEntry.languageTrack, rating, wasNew, nowIso, todayKey]
       );
     });
 
@@ -824,6 +1287,7 @@ export class EnlsService {
       },
       previousReviewState: currentEntry.reviewState,
       reviewLogId: logId,
+      studyPlanId: studyPlanId ?? undefined,
       shouldRequeueInSession: rating === 1,
     };
   }
@@ -831,10 +1295,54 @@ export class EnlsService {
   async undoReview(
     entryId: string,
     previousReviewState: ReviewState,
-    reviewLogId: string
+    reviewLogId: string,
+    explicitStudyPlanId?: string
   ): Promise<Entry> {
     const nowIso = this.clock.now().toISOString();
+    let studyPlanId = explicitStudyPlanId;
+    if (!studyPlanId) {
+      const logRow = await this.db.getFirst<{ study_plan_id: string | null }>(
+        `SELECT study_plan_id FROM review_logs WHERE id = ?`,
+        [reviewLogId]
+      );
+      studyPlanId = logRow?.study_plan_id ?? undefined;
+    }
+
     await this.db.withTransaction(async () => {
+      if (studyPlanId) {
+        await this.db.run(
+          `INSERT INTO plan_entry_states (
+            study_plan_id, entry_id, fsrs_state, due_at, stability, difficulty,
+            elapsed_days, scheduled_days, reps, lapses, last_review_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(study_plan_id, entry_id) DO UPDATE SET
+            fsrs_state = excluded.fsrs_state,
+            due_at = excluded.due_at,
+            stability = excluded.stability,
+            difficulty = excluded.difficulty,
+            elapsed_days = excluded.elapsed_days,
+            scheduled_days = excluded.scheduled_days,
+            reps = excluded.reps,
+            lapses = excluded.lapses,
+            last_review_at = excluded.last_review_at,
+            updated_at = excluded.updated_at`,
+          [
+            studyPlanId,
+            entryId,
+            previousReviewState.state,
+            previousReviewState.dueAt,
+            previousReviewState.stability,
+            previousReviewState.difficulty,
+            previousReviewState.elapsedDays,
+            previousReviewState.scheduledDays,
+            previousReviewState.reps,
+            previousReviewState.lapses,
+            previousReviewState.lastReviewAt,
+            nowIso,
+          ]
+        );
+      }
+
       await this.db.run(
         `UPDATE entries
          SET fsrs_state = ?,
@@ -869,7 +1377,10 @@ export class EnlsService {
     if (!restored) {
       throw new Error(`Entry not found after undo: ${entryId}`);
     }
-    return restored;
+    return {
+      ...restored,
+      reviewState: previousReviewState,
+    };
   }
 
   async createDeck(track: LanguageTrack, name: string): Promise<Deck> {
@@ -1111,7 +1622,8 @@ export class EnlsService {
     track: LanguageTrack,
     deckId: string,
     format: ImportFormat,
-    rawText: string
+    rawText: string,
+    options?: { onProgress?: (progress: ImportProgress) => void; batchSize?: number }
   ): Promise<ImportReport> {
     const deck = await this.db.getFirst<DeckRow>(
       `SELECT * FROM decks WHERE id = ? AND language_track = ?`,
@@ -1126,65 +1638,101 @@ export class EnlsService {
       return {
         importedCount: 0,
         skippedCount: parsed.skippedCount,
+        duplicateCount: 0,
         errors: parsed.errors,
       };
     }
 
+    const existingRows = await this.db.getAll<{ term: string; meaning: string }>(
+      `SELECT term, meaning FROM entries WHERE deck_id = ?`,
+      [deckId]
+    );
+    const makeDedupKey = (term: string, meaning: string) =>
+      `${term.trim().toLowerCase()}\u001f${meaning.trim()}`;
+    const seenKeys = new Set(existingRows.map((r) => makeDedupKey(r.term, r.meaning)));
+
     const nowIso = this.clock.now().toISOString();
+    const total = parsed.validEntries.length;
+    const batchSize = Math.max(1, options?.batchSize ?? 100);
     let importedCount = 0;
+    let duplicateCount = 0;
+    let skippedCount = parsed.skippedCount;
 
-    await this.db.withTransaction(async () => {
-      for (let i = 0; i < parsed.validEntries.length; i += 1) {
-        const item = parsed.validEntries[i];
-        const id = `imp-${track}-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`;
-        await this.db.run(
-          `INSERT INTO entries (
-            id, language_track, deck_id, term, meaning, example_sentence, example_translation,
-            notes, bridge_term, de_article, de_plural, de_verb_forms, en_ipa, en_pos,
-            fsrs_state, due_at, stability, difficulty, elapsed_days, scheduled_days, reps, lapses,
-            last_review_at, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'New', ?, 0, 0, 0, 0, 0, 0, NULL, ?, ?)`,
-          [
-            id,
-            track,
-            deckId,
-            item.term,
-            item.meaning,
-            item.exampleSentence ?? '',
-            item.exampleTranslation ?? '',
-            item.notes ?? '',
-            item.bridgeTerm ?? '',
-            track === 'de' ? (item.deArticle ?? null) : null,
-            track === 'de' ? (item.dePlural ?? '') : '',
-            track === 'de' ? (item.deVerbForms ?? '') : '',
-            track === 'en' ? (item.enIpa ?? '') : '',
-            track === 'en' ? (item.enPos ?? '') : '',
-            nowIso,
-            nowIso,
-            nowIso,
-          ]
-        );
+    for (let start = 0; start < total; start += batchSize) {
+      const end = Math.min(total, start + batchSize);
+      await this.db.withTransaction(async () => {
+        for (let i = start; i < end; i += 1) {
+          const item = parsed.validEntries[i];
+          const key = makeDedupKey(item.term, item.meaning);
+          if (seenKeys.has(key)) {
+            duplicateCount += 1;
+            skippedCount += 1;
+            continue;
+          }
+          seenKeys.add(key);
 
-        const uniqueTags = Array.from(new Set((item.tags ?? []).map((t) => t.trim()).filter(Boolean)));
-        for (const tag of uniqueTags) {
-          await this.db.run(`INSERT OR IGNORE INTO entry_tags (entry_id, tag) VALUES (?, ?)`, [
-            id,
-            tag,
-          ]);
+          const id = `imp-${track}-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`;
+          await this.db.run(
+            `INSERT INTO entries (
+              id, language_track, deck_id, term, meaning, example_sentence, example_translation,
+              notes, bridge_term, de_article, de_plural, de_verb_forms, en_ipa, en_pos,
+              fsrs_state, due_at, stability, difficulty, elapsed_days, scheduled_days, reps, lapses,
+              last_review_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'New', ?, 0, 0, 0, 0, 0, 0, NULL, ?, ?)`,
+            [
+              id,
+              track,
+              deckId,
+              item.term,
+              item.meaning,
+              item.exampleSentence ?? '',
+              item.exampleTranslation ?? '',
+              item.notes ?? '',
+              item.bridgeTerm ?? '',
+              track === 'de' ? (item.deArticle ?? null) : null,
+              track === 'de' ? (item.dePlural ?? '') : '',
+              track === 'de' ? (item.deVerbForms ?? '') : '',
+              track === 'en' ? (item.enIpa ?? '') : '',
+              track === 'en' ? (item.enPos ?? '') : '',
+              nowIso,
+              nowIso,
+              nowIso,
+            ]
+          );
+
+          const uniqueTags = Array.from(new Set((item.tags ?? []).map((t) => t.trim()).filter(Boolean)));
+          for (const tag of uniqueTags) {
+            await this.db.run(`INSERT OR IGNORE INTO entry_tags (entry_id, tag) VALUES (?, ?)`, [
+              id,
+              tag,
+            ]);
+          }
+          importedCount += 1;
         }
-        importedCount += 1;
+      });
+
+      options?.onProgress?.({
+        processed: end,
+        total,
+        importedCount,
+        skippedCount,
+      });
+
+      if (end < total) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
       }
-    });
+    }
 
     return {
       importedCount,
-      skippedCount: parsed.skippedCount,
+      skippedCount,
+      duplicateCount,
       errors: parsed.errors,
     };
   }
 
   async exportBackupJson(): Promise<string> {
-    const [deSettings, enSettings, aiConfig, deDecks, enDecks, deEntries, enEntries] =
+    const [deSettings, enSettings, aiConfig, deDecks, enDecks, deEntries, enEntries, dePlans, enPlans] =
       await Promise.all([
         this.getSettings('de'),
         this.getSettings('en'),
@@ -1193,7 +1741,41 @@ export class EnlsService {
         this.listDecks('en'),
         this.listEntries('de'),
         this.listEntries('en'),
+        this.listStudyPlans('de'),
+        this.listStudyPlans('en'),
       ]);
+
+    const stateRows = await this.db.getAll<{
+      study_plan_id: string;
+      entry_id: string;
+      fsrs_state: EntryRow['fsrs_state'];
+      due_at: string;
+      stability: number;
+      difficulty: number;
+      elapsed_days: number;
+      scheduled_days: number;
+      reps: number;
+      lapses: number;
+      last_review_at: string | null;
+      updated_at: string;
+    }>(`SELECT * FROM plan_entry_states`);
+
+    const planEntryStates: PlanEntryStateSnapshot[] = stateRows.map((r) => ({
+      studyPlanId: r.study_plan_id,
+      entryId: r.entry_id,
+      reviewState: {
+        state: r.fsrs_state,
+        dueAt: r.due_at,
+        stability: r.stability,
+        difficulty: r.difficulty,
+        elapsedDays: r.elapsed_days,
+        scheduledDays: r.scheduled_days,
+        reps: r.reps,
+        lapses: r.lapses,
+        lastReviewAt: r.last_review_at,
+      },
+      updatedAt: r.updated_at,
+    }));
 
     const snapshot: BackupSnapshot = {
       schemaVersion: 1,
@@ -1208,6 +1790,8 @@ export class EnlsService {
       },
       decks: [...deDecks, ...enDecks],
       entries: [...deEntries, ...enEntries],
+      studyPlans: [...dePlans, ...enPlans],
+      planEntryStates,
     };
 
     return JSON.stringify(snapshot, null, 2);
@@ -1267,6 +1851,9 @@ export class EnlsService {
     const nowIso = this.clock.now().toISOString();
 
     await this.db.withTransaction(async () => {
+      await this.db.run(`DELETE FROM plan_entry_states`);
+      await this.db.run(`DELETE FROM study_plan_decks`);
+      await this.db.run(`DELETE FROM study_plans`);
       await this.db.run(`DELETE FROM entry_tags`);
       await this.db.run(`DELETE FROM review_logs`);
       await this.db.run(`DELETE FROM entries`);
@@ -1350,6 +1937,73 @@ export class EnlsService {
             );
           }
         }
+      }
+
+      if (Array.isArray(snap.studyPlans) && snap.studyPlans.length > 0) {
+        for (const p of snap.studyPlans) {
+          if (
+            !p ||
+            typeof p.id !== 'string' ||
+            (p.languageTrack !== 'en' && p.languageTrack !== 'de') ||
+            typeof p.name !== 'string'
+          ) {
+            continue;
+          }
+          await this.db.run(
+            `INSERT INTO study_plans (id, language_track, name, daily_new_limit, is_active, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [
+              p.id,
+              p.languageTrack,
+              p.name,
+              Math.max(1, Math.round(Number(p.dailyNewLimit) || 20)),
+              p.isActive ? 1 : 0,
+              p.createdAt || nowIso,
+              p.updatedAt || nowIso,
+            ]
+          );
+          if (Array.isArray(p.deckIds)) {
+            for (const deckId of p.deckIds) {
+              if (deckIdSet.has(deckId)) {
+                await this.db.run(
+                  `INSERT OR IGNORE INTO study_plan_decks (study_plan_id, deck_id) VALUES (?, ?)`,
+                  [p.id, deckId]
+                );
+              }
+            }
+          }
+        }
+
+        if (Array.isArray(snap.planEntryStates)) {
+          for (const ps of snap.planEntryStates) {
+            if (!ps || typeof ps.studyPlanId !== 'string' || typeof ps.entryId !== 'string' || !ps.reviewState) {
+              continue;
+            }
+            const rs = ps.reviewState;
+            await this.db.run(
+              `INSERT OR IGNORE INTO plan_entry_states (
+                study_plan_id, entry_id, fsrs_state, due_at, stability, difficulty,
+                elapsed_days, scheduled_days, reps, lapses, last_review_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [
+                ps.studyPlanId,
+                ps.entryId,
+                rs.state || 'New',
+                rs.dueAt,
+                Number(rs.stability) || 0,
+                Number(rs.difficulty) || 0,
+                Number(rs.elapsedDays) || 0,
+                Number(rs.scheduledDays) || 0,
+                Number(rs.reps) || 0,
+                Number(rs.lapses) || 0,
+                rs.lastReviewAt ?? null,
+                ps.updatedAt || nowIso,
+              ]
+            );
+          }
+        }
+      } else {
+        await this.migrateToStudyPlans();
       }
 
       if (snap.settings?.ai) {

@@ -1,0 +1,361 @@
+{
+    "name":  "英语六级阅读精选（一）",
+    "languageTrack":  "en",
+    "version":  "1.0",
+    "source":  "EnLS 原创选编，释义、例句与译文为本包撰写。",
+    "scope":  "面向六级阅读的入门精选，覆盖熟词多义、研究与数据、论证、公共政策、环境以及学习工作。未按官方考试大纲逐项核验。",
+    "entries":  [
+                    {
+                        "term":  "address",
+                        "enPos":  "n.",
+                        "meaning":  "地址",
+                        "exampleSentence":  "Please send the books to my new address.",
+                        "exampleTranslation":  "请把书寄到我的新地址。",
+                        "tags":  [
+                                     "六级精选",
+                                     "基础义"
+                                 ]
+                    },
+                    {
+                        "term":  "address",
+                        "enPos":  "v.",
+                        "meaning":  "着手处理（问题）",
+                        "exampleSentence":  "Adding more buses would address the shortage of seats during rush hour.",
+                        "exampleTranslation":  "增加公交车班次有助于解决高峰时段座位不足的问题。",
+                        "tags":  [
+                                     "六级精选",
+                                     "熟词生义"
+                                 ]
+                    },
+                    {
+                        "term":  "subject",
+                        "enPos":  "n.",
+                        "meaning":  "科目",
+                        "exampleSentence":  "History was her favorite subject at school.",
+                        "exampleTranslation":  "历史是她上学时最喜欢的科目。",
+                        "tags":  [
+                                     "六级精选",
+                                     "基础义"
+                                 ]
+                    },
+                    {
+                        "term":  "subject",
+                        "enPos":  "n.",
+                        "meaning":  "研究对象；受试者",
+                        "exampleSentence":  "Each subject wore a device that recorded changes in heart rate.",
+                        "exampleTranslation":  "每位受试者都佩戴了记录心率变化的设备。",
+                        "tags":  [
+                                     "六级精选",
+                                     "熟词生义"
+                                 ]
+                    },
+                    {
+                        "term":  "novel",
+                        "enPos":  "n.",
+                        "meaning":  "长篇小说",
+                        "exampleSentence":  "The novel follows a family through three generations.",
+                        "exampleTranslation":  "这部长篇小说讲述了一个家族三代人的故事。",
+                        "tags":  [
+                                     "六级精选",
+                                     "基础义"
+                                 ]
+                    },
+                    {
+                        "term":  "novel",
+                        "enPos":  "adj.",
+                        "meaning":  "新颖的",
+                        "exampleSentence":  "The team tested a novel approach to storing solar energy.",
+                        "exampleTranslation":  "团队测试了一种储存太阳能的新方法。",
+                        "tags":  [
+                                     "六级精选",
+                                     "熟词生义"
+                                 ]
+                    },
+                    {
+                        "term":  "account for",
+                        "enPos":  "phr. v.",
+                        "meaning":  "占（一定数量或比例）",
+                        "exampleSentence":  "Heating accounts for half of the energy used in this building.",
+                        "exampleTranslation":  "供暖占这栋楼能耗的一半。",
+                        "tags":  [
+                                     "六级精选",
+                                     "数据解读"
+                                 ]
+                    },
+                    {
+                        "term":  "account for",
+                        "enPos":  "phr. v.",
+                        "meaning":  "解释……的原因",
+                        "exampleSentence":  "The authors could not account for the gap between the two results.",
+                        "exampleTranslation":  "作者无法解释两项结果之间的差距。",
+                        "tags":  [
+                                     "六级精选",
+                                     "熟词生义"
+                                 ]
+                    },
+                    {
+                        "term":  "sample",
+                        "enPos":  "n.",
+                        "meaning":  "样本",
+                        "exampleSentence":  "The sample included only people who lived near a hospital.",
+                        "exampleTranslation":  "样本只包含住在医院附近的人。",
+                        "tags":  [
+                                     "六级精选",
+                                     "研究方法"
+                                 ]
+                    },
+                    {
+                        "term":  "representative",
+                        "enPos":  "adj.",
+                        "meaning":  "有代表性的",
+                        "exampleSentence":  "A survey of drivers alone is unlikely to be representative of all commuters.",
+                        "exampleTranslation":  "只调查开车的人，很难代表所有通勤者。",
+                        "tags":  [
+                                     "六级精选",
+                                     "研究方法"
+                                 ]
+                    },
+                    {
+                        "term":  "bias",
+                        "enPos":  "n.",
+                        "meaning":  "偏差；偏向",
+                        "exampleSentence":  "Leaving night workers out of the survey introduced bias into the results.",
+                        "exampleTranslation":  "调查遗漏了夜班工作者，导致结果出现偏差。",
+                        "tags":  [
+                                     "六级精选",
+                                     "研究方法"
+                                 ]
+                    },
+                    {
+                        "term":  "variable",
+                        "enPos":  "n.",
+                        "meaning":  "变量",
+                        "exampleSentence":  "The researchers changed one variable at a time to isolate its effect.",
+                        "exampleTranslation":  "研究人员每次只改变一个变量，以单独观察它的影响。",
+                        "tags":  [
+                                     "六级精选",
+                                     "研究方法"
+                                 ]
+                    },
+                    {
+                        "term":  "correlation",
+                        "enPos":  "n.",
+                        "meaning":  "相关性",
+                        "exampleSentence":  "A correlation between income and health does not tell us which factor influences the other.",
+                        "exampleTranslation":  "收入与健康之间的相关性无法说明哪个因素影响另一个。",
+                        "tags":  [
+                                     "六级精选",
+                                     "研究方法"
+                                 ]
+                    },
+                    {
+                        "term":  "underestimate",
+                        "enPos":  "v.",
+                        "meaning":  "低估",
+                        "exampleSentence":  "The survey may underestimate demand because it excludes people without internet access.",
+                        "exampleTranslation":  "这项调查没有涵盖无法上网的人，因此可能低估了需求。",
+                        "tags":  [
+                                     "六级精选",
+                                     "数据解读"
+                                 ]
+                    },
+                    {
+                        "term":  "proportion",
+                        "enPos":  "n.",
+                        "meaning":  "比例",
+                        "exampleSentence":  "The proportion of residents who cycled to work doubled in five years.",
+                        "exampleTranslation":  "骑车上班的居民比例在五年内翻了一番。",
+                        "tags":  [
+                                     "六级精选",
+                                     "数据解读"
+                                 ]
+                    },
+                    {
+                        "term":  "fluctuate",
+                        "enPos":  "v.",
+                        "meaning":  "波动",
+                        "exampleSentence":  "Electricity prices fluctuate as demand rises and falls throughout the day.",
+                        "exampleTranslation":  "电价随着一天之中需求的增减而波动。",
+                        "tags":  [
+                                     "六级精选",
+                                     "数据解读"
+                                 ]
+                    },
+                    {
+                        "term":  "underlying",
+                        "enPos":  "adj.",
+                        "meaning":  "深层的；潜在的",
+                        "exampleSentence":  "A longer deadline might ease the pressure without solving the underlying problem.",
+                        "exampleTranslation":  "延长期限或许能缓解压力，但深层问题仍然存在。",
+                        "tags":  [
+                                     "六级精选",
+                                     "论证"
+                                 ]
+                    },
+                    {
+                        "term":  "attribute",
+                        "enPos":  "v.",
+                        "meaning":  "把……归因于",
+                        "exampleSentence":  "Farmers attributed the smaller harvest to weeks of unusually dry weather.",
+                        "exampleTranslation":  "农民把收成减少归因于连续数周异常干燥的天气。",
+                        "tags":  [
+                                     "六级精选",
+                                     "论证"
+                                 ]
+                    },
+                    {
+                        "term":  "assumption",
+                        "enPos":  "n.",
+                        "meaning":  "假设；未经证实的看法",
+                        "exampleSentence":  "The plan rests on the assumption that most patients can travel independently.",
+                        "exampleTranslation":  "这项计划的前提是假定大多数患者能够独自出行。",
+                        "tags":  [
+                                     "六级精选",
+                                     "论证"
+                                 ]
+                    },
+                    {
+                        "term":  "plausible",
+                        "enPos":  "adj.",
+                        "meaning":  "看似合理的",
+                        "exampleSentence":  "A faulty sensor offers a plausible explanation for the sudden rise in temperature readings.",
+                        "exampleTranslation":  "传感器故障为温度读数骤升提供了一种看似合理的解释。",
+                        "tags":  [
+                                     "六级精选",
+                                     "论证"
+                                 ]
+                    },
+                    {
+                        "term":  "contradict",
+                        "enPos":  "v.",
+                        "meaning":  "与……相矛盾",
+                        "exampleSentence":  "The interviews contradict the claim that employees prefer shorter lunch breaks.",
+                        "exampleTranslation":  "访谈结果与员工更喜欢缩短午休的说法相矛盾。",
+                        "tags":  [
+                                     "六级精选",
+                                     "论证"
+                                 ]
+                    },
+                    {
+                        "term":  "incentive",
+                        "enPos":  "n.",
+                        "meaning":  "激励因素",
+                        "exampleSentence":  "Lower fares give commuters an incentive to leave their cars at home.",
+                        "exampleTranslation":  "较低的票价让通勤者更愿意放弃开车。",
+                        "tags":  [
+                                     "六级精选",
+                                     "公共政策"
+                                 ]
+                    },
+                    {
+                        "term":  "allocate",
+                        "enPos":  "v.",
+                        "meaning":  "分配；拨给",
+                        "exampleSentence":  "The city allocated more money to repairing sidewalks near schools.",
+                        "exampleTranslation":  "市政府拨出更多资金修缮学校附近的人行道。",
+                        "tags":  [
+                                     "六级精选",
+                                     "公共政策"
+                                 ]
+                    },
+                    {
+                        "term":  "subsidy",
+                        "enPos":  "n.",
+                        "meaning":  "补贴",
+                        "exampleSentence":  "A heating subsidy helped families pay their winter energy bills.",
+                        "exampleTranslation":  "供暖补贴帮助各家支付了冬季能源费用。",
+                        "tags":  [
+                                     "六级精选",
+                                     "公共政策"
+                                 ]
+                    },
+                    {
+                        "term":  "eligible",
+                        "enPos":  "adj.",
+                        "meaning":  "符合条件的",
+                        "exampleSentence":  "Students who live more than two kilometers away are eligible for a free bus pass.",
+                        "exampleTranslation":  "住处距学校超过两公里的学生可申领免费公交乘车证。",
+                        "tags":  [
+                                     "六级精选",
+                                     "公共政策"
+                                 ]
+                    },
+                    {
+                        "term":  "constraint",
+                        "enPos":  "n.",
+                        "meaning":  "限制因素",
+                        "exampleSentence":  "For small clinics, a shortage of trained staff is often the main constraint.",
+                        "exampleTranslation":  "对小诊所来说，缺少受过培训的工作人员往往是主要限制因素。",
+                        "tags":  [
+                                     "六级精选",
+                                     "公共政策"
+                                 ]
+                    },
+                    {
+                        "term":  "emission",
+                        "enPos":  "n.",
+                        "meaning":  "（气体等的）排放",
+                        "exampleSentence":  "Better insulation can reduce carbon emissions by lowering the demand for heating.",
+                        "exampleTranslation":  "改善隔热条件可以降低供暖需求，从而减少碳排放。",
+                        "tags":  [
+                                     "六级精选",
+                                     "环境资源"
+                                 ]
+                    },
+                    {
+                        "term":  "scarce",
+                        "enPos":  "adj.",
+                        "meaning":  "稀缺的",
+                        "exampleSentence":  "Fresh water becomes scarce on the island during long dry spells.",
+                        "exampleTranslation":  "长期干旱时，岛上的淡水会变得稀缺。",
+                        "tags":  [
+                                     "六级精选",
+                                     "环境资源"
+                                 ]
+                    },
+                    {
+                        "term":  "deplete",
+                        "enPos":  "v.",
+                        "meaning":  "大量消耗；使枯竭",
+                        "exampleSentence":  "Pumping water faster than rainfall can replace it will deplete local reserves.",
+                        "exampleTranslation":  "如果抽水速度超过降雨补给速度，当地储水就会逐渐耗尽。",
+                        "tags":  [
+                                     "六级精选",
+                                     "环境资源"
+                                 ]
+                    },
+                    {
+                        "term":  "mitigate",
+                        "enPos":  "v.",
+                        "meaning":  "缓解；减轻",
+                        "exampleSentence":  "Shade trees can mitigate the effects of extreme heat on pedestrians.",
+                        "exampleTranslation":  "遮阴树木可以减轻酷热对行人的影响。",
+                        "tags":  [
+                                     "六级精选",
+                                     "环境资源"
+                                 ]
+                    },
+                    {
+                        "term":  "retain",
+                        "enPos":  "v.",
+                        "meaning":  "留住；保留",
+                        "exampleSentence":  "Flexible schedules helped the hospital retain experienced nurses.",
+                        "exampleTranslation":  "灵活排班帮助医院留住了经验丰富的护士。",
+                        "tags":  [
+                                     "六级精选",
+                                     "教育与工作"
+                                 ]
+                    },
+                    {
+                        "term":  "acquire",
+                        "enPos":  "v.",
+                        "meaning":  "习得；获得",
+                        "exampleSentence":  "Trainees acquire practical skills by working alongside experienced technicians.",
+                        "exampleTranslation":  "学员通过与资深技术人员一起工作来习得实用技能。",
+                        "tags":  [
+                                     "六级精选",
+                                     "教育与工作"
+                                 ]
+                    }
+                ]
+}

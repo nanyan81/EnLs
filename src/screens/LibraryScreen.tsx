@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
+  Alert,
   FlatList,
   Pressable,
   ScrollView,
@@ -9,7 +11,7 @@ import {
   View,
 } from 'react-native';
 import { EnlsService } from '../domain/enlsService';
-import { Deck, Entry, ImportReport, LanguageTrack } from '../domain/types';
+import { Deck, Entry, ImportProgress, ImportReport, LanguageTrack } from '../domain/types';
 import { pickAndReadImportFile, PickedImportPayload } from '../storage/documentImport';
 import { COLORS, getArticleColor } from '../theme/colors';
 
@@ -40,6 +42,8 @@ export function LibraryScreen({
   const [showNewDeckRow, setShowNewDeckRow] = useState(false);
   const [importReport, setImportReport] = useState<ImportReport | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState<ImportProgress | null>(null);
 
   const loadData = useCallback(async () => {
     await service.initialize();
@@ -71,6 +75,9 @@ export function LibraryScreen({
   };
 
   const handleImport = async () => {
+    if (importing) {
+      return;
+    }
     setImportError(null);
     setImportReport(null);
     try {
@@ -83,17 +90,50 @@ export function LibraryScreen({
       if (!picked) {
         return;
       }
+      setImporting(true);
+      setImportProgress({ processed: 0, total: 0, importedCount: 0, skippedCount: 0 });
       const report = await service.importEntries(
         languageTrack,
         targetDeckId,
         picked.format,
-        picked.content
+        picked.content,
+        {
+          onProgress: (progress) => setImportProgress(progress),
+        }
       );
       setImportReport(report);
       await loadData();
     } catch (err) {
       setImportError(err instanceof Error ? err.message : '导入失败');
+    } finally {
+      setImporting(false);
+      setImportProgress(null);
     }
+  };
+
+  const handleDeleteSelectedDeck = () => {
+    if (!selectedDeckId) return;
+    const targetDeck = decks.find((d) => d.id === selectedDeckId);
+    if (!targetDeck) return;
+
+    Alert.alert(
+      '删除牌组',
+      `确定要删除牌组「${targetDeck.name}」吗？该牌组下的 ${entries.length} 条词条及所有复习记录将被永久删除且无法恢复。`,
+      [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '删除',
+          style: 'destructive',
+          onPress: () => {
+            void (async () => {
+              await service.deleteDeck(targetDeck.id);
+              setSelectedDeckId(undefined);
+              await loadData();
+            })();
+          },
+        },
+      ]
+    );
   };
 
   const renderEntry = ({ item }: { item: Entry }) => {
@@ -139,8 +179,14 @@ export function LibraryScreen({
           {languageTrack === 'de' ? '德语词库' : '英语词库'}
         </Text>
         <View style={styles.topActions}>
-          <Pressable testID="library-import-button" onPress={() => void handleImport()}>
-            <Text style={styles.addText}>导入</Text>
+          <Pressable
+            testID="library-import-button"
+            disabled={importing}
+            onPress={() => void handleImport()}
+          >
+            <Text style={[styles.addText, importing && styles.disabledText]}>
+              {importing ? '导入中...' : '导入'}
+            </Text>
           </Pressable>
           <Pressable testID="library-add-entry-button" onPress={onAddEntry}>
             <Text style={styles.addText}>+ 新增</Text>
@@ -148,10 +194,22 @@ export function LibraryScreen({
         </View>
       </View>
 
+      {importing ? (
+        <View testID="import-loading-banner" style={styles.loadingBanner}>
+          <ActivityIndicator size="small" color={COLORS.primary} />
+          <Text style={styles.reportText}>
+            {importProgress && importProgress.total > 0
+              ? `正在导入… ${importProgress.processed} / ${importProgress.total}`
+              : '正在解析并导入词包…'}
+          </Text>
+        </View>
+      ) : null}
+
       {importReport ? (
         <View testID="import-report-banner" style={styles.reportBanner}>
           <Text style={styles.reportText}>
             导入完成：成功 {importReport.importedCount} 条，跳过 {importReport.skippedCount} 条
+            {importReport.duplicateCount ? `（含重复 ${importReport.duplicateCount} 条）` : ''}
           </Text>
           {importReport.errors.slice(0, 3).map((err, idx) => (
             <Text key={idx} style={styles.reportErrorDetail}>
@@ -212,6 +270,15 @@ export function LibraryScreen({
           >
             <Text style={styles.filterText}>+ 新建牌组</Text>
           </Pressable>
+          {selectedDeckId ? (
+            <Pressable
+              testID="library-delete-deck-button"
+              style={styles.deleteDeckChip}
+              onPress={handleDeleteSelectedDeck}
+            >
+              <Text style={styles.deleteDeckText}>删除牌组</Text>
+            </Pressable>
+          ) : null}
         </ScrollView>
 
         {showNewDeckRow ? (
@@ -312,6 +379,19 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: COLORS.primary,
   },
+  disabledText: {
+    opacity: 0.45,
+  },
+  loadingBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#EFF6FF',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.border,
+  },
   topActions: {
     flexDirection: 'row',
     gap: 12,
@@ -364,6 +444,17 @@ const styles = StyleSheet.create({
   },
   filterChipActive: {
     backgroundColor: COLORS.primary,
+  },
+  deleteDeckChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 16,
+    backgroundColor: '#FEE2E2',
+  },
+  deleteDeckText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: COLORS.danger,
   },
   tagChip: {
     paddingHorizontal: 10,

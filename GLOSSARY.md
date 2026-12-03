@@ -16,12 +16,16 @@ _Avoid_: Folder, category, book, 词书
 可跨 **Deck** 附加在 **Entry** 上的自由标记（如词性、场景、易错点），用于横向筛选。
 _Avoid_: Label, badge
 
+**Study Plan（学习方案）**:
+归属于某个 **Language Track** 的学习计划，由学习者勾选一个或多个 **Deck** 组成；同一 **Entry** 在不同的 **Study Plan** 中各自维护独立的 **Review State**，便于按备考阶段或目标切换而不互相干扰。
+_Avoid_: Plan tag, 词书计划, 学习集
+
 **Entry（词条）**:
-一条具体的语言学习内容（单词、短语或句子），与 **Review State** 保持一对一关系，包含通用核心信息（词头、中文释义、例句及译文、笔记、可选英德对照）以及所属 **Language Track** 的专属结构化语法信息（如德语冠词/复数/动词三态、英语音标/词性）。
+一条具体的语言学习内容（单词、短语或句子），在每个包含它的 **Study Plan** 中各自维护一份独立的 **Review State**，包含通用核心信息（词头、中文释义、例句及译文、笔记、可选英德对照）以及所属 **Language Track** 的专属结构化语法信息（如德语冠词/复数/动词三态、英语音标/词性）。
 _Avoid_: Word, card, note, item, 单词
 
 **Review State（复习状态）**:
-单个 **Entry** 对应的 FSRS 间隔重复排期状态（阶段、稳定性、难度、下次复习时间等），决定其何时进入 **Review Queue**。
+单个 **Entry** 在特定 **Study Plan** 下对应的 FSRS 间隔重复排期状态（阶段、稳定性、难度、下次复习时间等），决定其何时进入该方案的 **Review Queue**。
 _Avoid_: Progress, schedule, card state
 
 **Review Rating（自评档位）**:
@@ -29,7 +33,7 @@ _Avoid_: Progress, schedule, card state
 _Avoid_: Score, grade, result
 
 **Review Queue（复习队列）**:
-某个 **Language Track** 内当日待学新词与到期复习 **Entry** 的有序队列，按 **Review State** 动态调度。
+某个 **Language Track** 当前激活的 **Study Plan** 内，当日待学新词与到期复习 **Entry** 的有序队列，按对应的 **Review State** 动态调度。
 _Avoid_: Playlist, task list, 今日列表
 
 **Practice Mode（练习模式）**:
